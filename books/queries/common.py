@@ -113,6 +113,12 @@ def find_vendors(books: Books, text: str) -> pd.DataFrame:
         # Prefer vendors we actually buy from when a short name matches many.
         billed = contains[contains["vendor_id"].isin(books.bills["vendor_id"])]
         return billed if len(billed) else contains
+    # The name as someone typed it on a bill ("Shri Laxmi Fuel" for Sri Lakshmi Fuels): the bill carries the vendor ID.
+    on_bills = books.bills[["vendor_id", "name_on_bill"]].dropna().drop_duplicates()
+    bill_names = on_bills["name_on_bill"].map(normalise_vendor_name)
+    written = on_bills[bill_names.map(lambda n: all(w in n.split() or w in n for w in words))]
+    if len(written):
+        return vendors[vendors["vendor_id"].isin(written["vendor_id"])]
     close = difflib.get_close_matches(" ".join(words), names.tolist(), n=3, cutoff=0.6)
     found = vendors[names.isin(close)]
     if len(found):

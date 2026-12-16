@@ -3,6 +3,7 @@ import datetime as dt
 
 import pytest
 
+from books import basic
 from books.agent import CANNOT, Agent, period_hints
 from books.llm import Choice, LLMError, ScriptedLLM
 
@@ -170,3 +171,66 @@ def test_last_month_is_worked_out_in_code(books):
     assert period_hints(books, dt.date(2026, 11, 10))["last_month"] == ("2026-10-01", "2026-10-31")
     assert period_hints(books, dt.date(2027, 3, 1))["last_month"] == ("2026-11-01", "2026-11-30")     # outside the books: latest full month
     assert period_hints(books, dt.date(2026, 12, 15))["last_week"] == ("2026-11-23", "2026-11-29")
+
+
+# --------------------------------------------------------------------------------------------------------------------- loopholes
+
+def test_an_amount_typed_in_the_question_cannot_come_back_as_an_answer(books):
+    """With no report run there is nothing to check against. The amount in the question used to make the same amount in the reply pass."""
+    for said in ("Yes, Koramangala crossed 30 lakh last month.", "Yes, you made ₹30,00,000.", "Roughly thirty lakh rupees.", "About 12 of them."):
+        agent, _ = make(books, [Choice([], said)])
+        reply = agent.answer("c1", "Did Koramangala cross 30 lakh (₹30,00,000) last month? Today is the 12th.")
+        assert reply.text == CANNOT and reply.meta["guard"].startswith("blocked"), said
+    agent, _ = make(books, [Choice([], "The books cover 1 Sep 2026 to 30 Nov 2026 for all 8 outlets.")])
+    assert agent.answer("c1", "what period do you have?").text.startswith("The books cover 1 Sep 2026 to 30 Nov 2026")
+
+
+def test_a_follow_up_about_another_month_is_not_answered_from_the_earlier_result(books):
+    """'And November?' answered by re-running October and calling it November: every figure is real, the month is not."""
+    stale = "In November 2026 Zomato paid ₹23,00,066.65 into the bank."
+    agent, llm = make(books, [Choice([ZOMATO_OCT]), Choice([ZOMATO_OCT])], [GOOD, stale, stale])
+    agent.answer("c1", "How much did Zomato pay us in October?")
+    reply = agent.answer("c1", "and in November?")
+    assert "In November 2026" not in reply.text and reply.meta["guard"].startswith("failed twice")
+    assert reply.text.startswith("Zomato paid ₹23,00,066.65 into the bank in October 2026")       # the computed answer says which month it is
+    assert "November (the result is not for that month)" in llm.seen[-1]["prompt"]
+
+
+def test_a_figure_given_to_the_wrong_outlet_is_never_sent(books):
+    november = ("sales_summary", {"group_by": ["outlet"], "start_date": "2026-11-01", "end_date": "2026-11-30"})
+    wrong = "Indiranagar did best in November 2026 with net sales of ₹24,01,319."
+    right = "Koramangala did best in November 2026 with net sales of ₹24,01,319."
+    agent, _ = make(books, [Choice([november])], [wrong, right])
+    reply = agent.answer("c1", "Which outlet did best last month?")
+    assert reply.text.startswith(right) and reply.meta["guard"] == "passed on second try"
+
+
+HINTS = {"year": 2026, "last_month": ("2026-11-01", "2026-11-30"), "last_week": ("2026-11-23", "2026-11-29")}
+OUTLETS = ["Koramangala", "Indiranagar", "HSR Layout", "Whitefield", "Jayanagar", "JP Nagar", "Malleshwaram", "Electronic City"]
+
+
+def test_basic_mode_keeps_the_outlet_named_in_the_question():
+    assert basic.guess("Koramangala sales in October", HINTS, OUTLETS) == [
+        ("sales_summary", {"start_date": "2026-10-01", "end_date": "2026-10-31", "outlets": ["Koramangala"]})]
+    assert basic.guess("compare Koramangala and Indiranagar sales last month", HINTS, OUTLETS) == [
+        ("sales_summary", {"start_date": "2026-11-01", "end_date": "2026-11-30", "group_by": ["outlet"], "outlets": ["Koramangala", "Indiranagar"]})]
+    assert basic.guess("What problems did you find in the data?", HINTS, OUTLETS) == [("data_quality", {})]
+    assert basic.guess("how much rent do we pay for HSR?", HINTS, OUTLETS) == [("bank_summary", {"category": "rent", "outlets": ["HSR Layout"]})]
+    assert basic.guess("Zomato payouts for E-City and JP Nagar last month", HINTS, OUTLETS)[0][1]["outlets"] == ["JP Nagar", "Electronic City"]
+
+
+def test_basic_mode_does_not_answer_for_everyone_when_it_cannot_narrow_to_the_outlet():
+    assert basic.guess("which vendors does Whitefield owe?", HINTS, OUTLETS) == []
+    assert basic.guess("which vendors do we owe?", HINTS, OUTLETS) == [("vendor_payables", {"status": "outstanding"})]
+
+
+def test_basic_mode_reads_two_months_as_the_range_between_them():
+    assert basic.guess("sales from September to November", HINTS, OUTLETS) == [
+        ("sales_summary", {"start_date": "2026-09-01", "end_date": "2026-11-30", "group_by": ["month"]})]
+    assert basic.guess("petty cash in oct and nov", HINTS, OUTLETS) == [("petty_cash", {"start_date": "2026-10-01", "end_date": "2026-11-30"})]
+
+
+def test_model_down_an_outlet_question_is_answered_for_that_outlet_only(books):
+    agent, _ = make(books)
+    reply = agent.answer("c1", "How much did Koramangala sell in November?")
+    assert "₹24,01,319" in reply.text and "₹1,45,88,351" not in reply.text and "may not have been applied" in reply.text

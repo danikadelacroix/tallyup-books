@@ -133,3 +133,11 @@ def test_telegram_shows_commands_it_can_tap(books):
     t = channel(books)
     t.handle(message("/start"))
     assert "/help for more examples" in t.telegram.sent[0][1] and "/pdf" in t.telegram.sent[0][1] and "/reset" in t.telegram.sent[0][1]
+
+
+def test_a_runaway_reply_is_two_messages_at_most(books):
+    """One enormous answer must not turn into hundreds of Telegram messages."""
+    from books.agent import Reply
+    from books.chat import Out, chunks
+    huge = Out("x", answer=Reply(text="word " * 40_000, body="word " * 40_000))
+    assert len(huge.within(8000)) <= 8000 and len(chunks(huge.within(8000), 4000)) <= 3

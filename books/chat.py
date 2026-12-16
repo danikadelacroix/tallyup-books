@@ -118,8 +118,11 @@ class Desk:
         record(chat, answer.meta)
         out = Out(answer.text, answer=answer)
         if answer.wants_pdf and answer.results:
-            out.pdf = build_pdf(answer.results, self.books.company, self.books.as_of, text[:300])
-            out.pdf_name = file_name(answer.results)
+            try:
+                out.pdf = build_pdf(answer.results, self.books.company, self.books.as_of, text[:300])
+                out.pdf_name = file_name(answer.results)
+            except Exception:                   # the text answer still goes out
+                log.exception("the PDF could not be built")
         return out
 
     def _last_as_pdf(self, chat: str) -> Out:
@@ -128,7 +131,12 @@ class Desk:
         results = self.agent.last_results(chat)
         if not results:
             return Out("There is no answer to put in a PDF yet. Ask me a question first.")
-        return Out("Here is the last answer in full.", build_pdf(results, self.books.company, self.books.as_of), file_name(results), only_file=True)
+        try:
+            pdf = build_pdf(results, self.books.company, self.books.as_of)
+        except Exception:
+            log.exception("the PDF could not be built")
+            return Out("Sorry, I could not put that answer in a PDF.")
+        return Out("Here is the last answer in full.", pdf, file_name(results), only_file=True)
 
 
 def chunks(text: str, size: int) -> list[str]:

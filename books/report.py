@@ -70,7 +70,7 @@ _HEAD = _heading_style()
 def build_pdf(results: list[Result], company: str, as_of, question: str = "") -> bytes:
     doc = _Doc(company, day(as_of))
     doc.add_page()
-    if question:
+    if question and "?" not in _plain(question.replace("?", "")):      # a question typed in Hindi cannot be printed in these fonts: leave the line out
         doc.para(f"Question: {question}", 9)
     for result in results:
         doc.para(result.title, 14, bold=True)

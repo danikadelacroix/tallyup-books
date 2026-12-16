@@ -4,7 +4,7 @@ from __future__ import annotations
 from ..checks import run_checks
 from ..clean import Books
 from ..core import Fact, Result, Table, day, inr, source
-from .receivables import _catering
+from .receivables import _catering, dated_after_the_books
 from .vendors import aged_bills
 
 
@@ -53,6 +53,8 @@ def open_balances(books: Books) -> Result:
     result.tables.append(Table("Against the Summary tab", ["Item", "Computed from the detail tabs", "Summary tab", "Agrees"],
                                ["text", "inr", "inr", "text"], rows))
     result.reading.append("The Summary tab's 'not yet received' figure adds payouts that are not due yet and two that are overdue; they are shown separately here.")
+    if note := dated_after_the_books(catering, when):
+        result.warnings.append(note)
     result.sources += [source("Bank statement", "last balance", 1), source("Purchase invoices", "balance above zero", len(owed)),
                        source("Catering invoices", "balance above zero", len(catering)),
                        source("Aggregator payouts", "pending, not received or short", len(pending) + len(late) + len(short))]

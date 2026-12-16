@@ -172,6 +172,10 @@ def load_books(path: str | Path = DATA_FILE) -> Books:
 
     as_of_cell = wb["Vendor payables"]["B1"].value
     as_of = pd.Timestamp(as_of_cell).normalize() if as_of_cell else sales["date"].max()
+    post_dated = int((catering["invoice_date"] > as_of).sum())
+    if post_dated:
+        notes.append(Note("Catering invoices", f"invoice dated after the books close on {as_of.day} {as_of.strftime('%b %Y')}", post_dated,
+                          "Counted as receivable, as the Summary tab does, and flagged in the reply"))
     opening = float(wb["Bank accounts"]["H2"].value or 0)
 
     return Books(
@@ -365,7 +369,11 @@ def _load_petty(wb, index: OutletIndex, notes: list[Note]) -> pd.DataFrame:
     df["date"] = df["date"].map(parse_day_first)
     df["amount"] = _money(df["amount"])
     df["has_bill"] = df["bill_available"].astype(str).str.strip().str.lower().eq("yes")
-    return _resolve_outlet_column(df, index, "Petty cash", notes)
+    df = _resolve_outlet_column(df, index, "Petty cash", notes)
+    unnamed = int((df["paid_to"].isna() | (df["paid_to"].astype(str).str.strip() == "")).sum())
+    if unnamed:
+        notes.append(Note("Petty cash", "'Paid to' left blank", unnamed, "Kept in every total; shown as its own line when grouped by payee"))
+    return df
 
 
 def _load_variance(wb, index: OutletIndex, notes: list[Note]) -> pd.DataFrame:

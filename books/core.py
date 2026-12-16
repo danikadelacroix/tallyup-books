@@ -7,6 +7,7 @@ built from a Result, never from raw rows.
 from __future__ import annotations
 
 import calendar
+import re
 import datetime as dt
 from numbers import Real
 from dataclasses import dataclass, field
@@ -94,25 +95,58 @@ def show(value, kind: str) -> str:
 
 # --------------------------------------------------------------------------- periods
 
-def to_date(value) -> pd.Timestamp | None:
+_ISO_DAY = re.compile(r"^(\d{4})-(\d{1,2})-(\d{1,2})(?=$|[T ,])")
+_ISO_MONTH = re.compile(r"^(\d{4})-(\d{1,2})$")
+_DAY_FIRST = re.compile(r"^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$")
+_MONTH_NAME = re.compile(r"^([A-Za-z]{3,9})[ ,-]+(\d{4})$")
+_MONTH_ALONE = re.compile(r"^[A-Za-z]{3,9}$")
+
+
+def to_date(value, end: bool = False, year: int | None = None) -> pd.Timestamp | None:
+    """A date an argument carries. A bare month ('2026-10', 'Oct 2026') means its first day, or its last if end=True.
+
+    Written dates are read day first (01/11/2026 is 1 November), the way they are written in India.
+    A month with no year ('October') takes the year given, which is the year of the books.
+    """
     if value is None or value == "":
         return None
+    text = str(value).strip().rstrip(".,;")
     try:
-        return pd.Timestamp(value).normalize()
-    except (ValueError, TypeError) as exc:
+        if m := _ISO_DAY.match(text):
+            return pd.Timestamp(year=int(m[1]), month=int(m[2]), day=int(m[3]))
+        if m := _DAY_FIRST.match(text):
+            return pd.Timestamp(year=int(m[3]), month=int(m[2]), day=int(m[1]))
+        month = None
+        if m := _ISO_MONTH.match(text):
+            month = pd.Timestamp(year=int(m[1]), month=int(m[2]), day=1)
+        elif m := _MONTH_NAME.match(text):
+            month = pd.to_datetime(f"1 {m[1]} {m[2]}", dayfirst=True)
+        elif year and _MONTH_ALONE.match(text):
+            month = pd.to_datetime(f"1 {text} {year}", dayfirst=True)
+        if month is not None:
+            return (month + pd.offsets.MonthEnd(0)).normalize() if end else month.normalize()
+        read = pd.to_datetime(text, dayfirst=True).tz_localize(None).normalize()
+        if not 2000 <= read.year <= 2100:                  # '5 Oct' with no year, or a typo: never guess a year
+            raise ValueError(text)
+        return read
+    except (ValueError, TypeError, OverflowError) as exc:
         raise AskError(f"I could not read '{value}' as a date. Use a form like 2026-10-01.") from exc
 
 
 def resolve_period(books, start=None, end=None) -> tuple[pd.Timestamp, pd.Timestamp, str, list[str]]:
     """Clamp a requested period to the data and describe it. Returns (start, end, label, notes)."""
     first, last = books.start, books.end
-    s, e = to_date(start) or first, to_date(end) or last
-    if s > e:
+    s, e = to_date(start, year=last.year), to_date(end, end=True, year=last.year)
+    notes = []
+    if s is not None and e is not None and s > e:
         s, e = e, s
+        notes.append(f"The dates came end first; read as {span(s, e)}.")
+    # Only one end given: the other is the edge of the books, unless that would turn the period inside out.
+    s = s if s is not None else (first if e is None else min(first, e))
+    e = e if e is not None else max(last, s)
     coverage = f"{day(first)} to {day(last)}"
     if e < first or s > last:
         raise AskError(f"The books only cover {coverage}, so there is nothing for {span(s, e)}.")
-    notes = []
     if s < first or e > last:
         notes.append(f"The books only cover {coverage}; used {span(max(s, first), min(e, last))}.")
         s, e = max(s, first), min(e, last)

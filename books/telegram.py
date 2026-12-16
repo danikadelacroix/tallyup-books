@@ -97,7 +97,7 @@ class TelegramChannel:
 
         self.telegram.typing(chat_id)
         out = self.desk.reply(str(chat_id), text, audio, (voice or {}).get("mime_type") or "audio/ogg")
-        self.telegram.send_text(chat_id, out.text)
+        self.telegram.send_text(chat_id, out.within(8000))         # two messages at most; what is cut is in the PDF
         if out.pdf:
             self.telegram.typing(chat_id, "upload_document")
             self.telegram.send_pdf(chat_id, out.pdf_name, out.pdf, "Full details")

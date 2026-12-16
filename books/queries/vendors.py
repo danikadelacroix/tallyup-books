@@ -4,7 +4,7 @@ from __future__ import annotations
 import pandas as pd
 
 from ..clean import Books
-from ..core import span, AskError, Fact, Result, Table, day, inr, resolve_period, source, to_date
+from ..core import span, AskError, Fact, Result, Table, count, day, inr, resolve_period, source, to_date
 from .common import find_vendors, name_list, pick_bill_to
 
 BUCKETS = ["Not yet due", "1-30 days", "31-60 days", "61-90 days", "90+ days"]
@@ -121,7 +121,8 @@ def vendor_payables(books: Books, status: str = "outstanding", vendor: str | Non
     order = "oldest" if sort_by == "oldest" else ("overdue" if status == "overdue" else "outstanding")
     table = _vendor_table(chosen, order)
     result.tables.append(table)
-    top = [f"{r[0]} {inr(r[3] if status == 'overdue' else r[2])}" for r in table.rows[:3]]
+    by_amount = table if order != "oldest" else _vendor_table(chosen, "overdue" if status == "overdue" else "outstanding")
+    top = [f"{r[0]} {inr(r[3] if status == 'overdue' else r[2])}" for r in by_amount.rows[:3]]      # 'Largest' is by amount, however the list is sorted
 
     result.facts += [
         Fact("As of", when, "date"),
@@ -142,28 +143,32 @@ def vendor_payables(books: Books, status: str = "outstanding", vendor: str | Non
         result.facts.append(Fact("Oldest overdue bill", f"{oldest_names}, {oldest_days} days late", "text"))
         result.facts.append(Fact("Oldest overdue, days late", oldest_days, "days"))
         result.headline = [
-            f"{vendors_n} vendors are overdue for {inr(overdue)} across {bills_n} bills as of {day(when)}{scope}.",
+            f"{count(vendors_n, 'vendor')} {'is' if vendors_n == 1 else 'are'} overdue for {inr(overdue)} across {count(bills_n, 'bill')} as of {day(when)}{scope}.",
             f"Largest: {'; '.join(top)}.",
             f"Oldest: {oldest_names}, {oldest_days} days late.",
         ]
         reading.append(f"Overdue means the due date is before {day(when)}; a bill due on that day counts as not yet due, as in the Vendor payables tab.")
     elif status == "outstanding":
         result.headline = [
-            f"You owe {vendors_n} vendors {inr(outstanding)} across {bills_n} bills as of {day(when)}{scope}.",
+            f"You owe {count(vendors_n, 'vendor')} {inr(outstanding)} across {count(bills_n, 'bill')} as of {day(when)}{scope}.",
             f"{inr(overdue)} of it is overdue and {inr(not_due)} is not yet due.",
             f"Largest: {'; '.join(top)}.",
         ]
         reading.append("'Not paid' means any bill with a balance left, including part-paid bills.")
     else:
-        result.headline = [f"{vendors_n} vendors have {inr(outstanding)} {what} across {bills_n} bills{scope}.",
+        result.headline = [f"{count(vendors_n, 'vendor')} {'has' if vendors_n == 1 else 'have'} {inr(outstanding)} {what} across {count(bills_n, 'bill')}{scope}.",
                            f"Largest: {'; '.join(top)}."]
 
+    if order == "oldest":
+        result.headline.append("The list below is sorted with the longest overdue first.")
     part_paid = int((chosen["paid"] > 0).sum())
     if part_paid:
         warnings.append(f"{part_paid} of these bills are part-paid; only the balance is counted.")
     due_today = open_bills[open_bills["due_date"] == when]
     if status in ("outstanding", "overdue") and len(due_today):
-        warnings.append(f"{len(due_today)} bills worth {inr(due_today['balance'].sum())} fall due on {day(when)} itself and are counted as not yet due.")
+        one = len(due_today) == 1
+        warnings.append(f"{count(len(due_today), 'bill')} worth {inr(due_today['balance'].sum())} {'falls' if one else 'fall'} due on {day(when)} itself "
+                        f"and {'is' if one else 'are'} counted as not yet due.")
     misspelt = int((chosen["name_on_bill"].astype(str).str.strip() != chosen["vendor"]).sum())
     if misspelt:
         warnings.append(f"On {misspelt} of these bills the vendor's name is written differently from the vendor master; they are matched on Vendor ID.")
@@ -219,7 +224,7 @@ def cash_after_paying(books: Books, pay: str = "overdue", vendor: str | None = N
         Fact("Share of the bank balance this uses", round(amount / balance * 100, 2) if balance else 0.0, "pct"),
     ]
     result.headline = [
-        f"Paying all {what} vendor bills{scope} takes {inr(amount)} ({vendors_n} vendors, {bills_n} bills).",
+        f"Paying all {what} vendor bills{scope} takes {inr(amount)} ({count(vendors_n, 'vendor')}, {count(bills_n, 'bill')}).",
         f"The bank balance goes from {inr(balance)} on {day(balance_date)} to {inr(after)}.",
     ]
     if after < 0:

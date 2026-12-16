@@ -94,3 +94,21 @@ def test_a_channel_that_cannot_send_files_never_mentions_a_pdf(books):
 def test_long_messages_are_split_on_line_breaks():
     pieces = chat.chunks("\n".join(f"line {i} " + "x" * 80 for i in range(120)), 4000)
     assert len(pieces) == 3 and all(len(p) <= 4000 for p in pieces)
+
+
+def test_a_pdf_that_cannot_be_built_does_not_lose_the_answer(books, monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError("no room on the page")
+    monkeypatch.setattr(chat, "build_pdf", broken)
+    d = desk(books, [Choice([("vendor_payables", {})])], ["You owe 41 vendors ₹42,11,215.50."])
+    out = d.reply("c1", "Which vendors haven't we paid?")
+    assert out.text.startswith("You owe 41 vendors ₹42,11,215.50.") and out.pdf is None
+    assert d.reply("c1", "pdf").text == "Sorry, I could not put that answer in a PDF."
+
+
+def test_pdf_after_a_question_the_books_cannot_answer_does_not_send_an_older_answer(books):
+    d = desk(books, [Choice([("vendor_payables", {})]), Choice([], "The books don't have what is needed to work out profit.")], ["You owe 41 vendors ₹42,11,215.50."])
+    d.reply("c1", "Which vendors haven't we paid?")
+    d.reply("c1", "What was our profit in October?")
+    out = d.reply("c1", "pdf")
+    assert out.pdf is None and out.text.startswith("There is no answer to put in a PDF yet")

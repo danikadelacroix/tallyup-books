@@ -17,6 +17,17 @@ def _catering(books: Books, as_of: pd.Timestamp) -> pd.DataFrame:
     return c
 
 
+def dated_after_the_books(rows: pd.DataFrame, as_of: pd.Timestamp) -> str:
+    """A note for invoices raised after the as-of date but still listed in the sheet (and counted in its Summary tab)."""
+    late = rows[(rows["invoice_date"] > as_of) & (rows["balance"] > 0.005)]
+    if late.empty:
+        return ""
+    r = late.iloc[0]
+    one = f"{r['invoice_no']} for {r['client']} is dated {day(r['invoice_date'])}" if len(late) == 1 else f"{len(late)} invoices are dated"
+    return (f"{one}, after the books close on {day(as_of)} ({inr(late['balance'].sum())}). The event was before that and the sheet's "
+            "Summary tab counts it, so it is counted here too.")
+
+
 def catering_receivables(books: Books, status: str = "outstanding", client: str | None = None, outlets=None) -> Result:
     """Catering invoices clients still owe: all outstanding, only past due, or only not yet due."""
     status = (status or "outstanding").lower().replace(" ", "_")
@@ -82,6 +93,8 @@ def catering_receivables(books: Books, status: str = "outstanding", client: str 
     if len(hidden) and status != "not_due":
         result.warnings.append(f"{len(hidden)} invoices marked 'Part paid' in the sheet are also past their due date ({inr(hidden['past_due'].sum())}); they are counted as past due here.")
     result.reading.append(f"Past due means the due date is before {day(when)} and a balance remains.")
+    if note := dated_after_the_books(c, when):
+        result.warnings.append(note)
     if not filters and status == "outstanding":
         sheet = books.sheet_summary["open"].get("Catering receivable")
         if sheet is not None and abs(sheet - balance) < 0.011:

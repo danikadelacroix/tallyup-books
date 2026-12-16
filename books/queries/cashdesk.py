@@ -128,6 +128,11 @@ def petty_cash(books: Books, start_date=None, end_date=None, outlets=None, group
     if not only_without_bill:
         result.headline.append(f"{inr(no_bill['amount'].sum())} of it ({len(no_bill)} entries) has no bill.")
     p = p.assign(month=p["date"].dt.strftime("%b %Y"), no_bill_amount=p["amount"].where(~p["has_bill"], 0.0))
+    blank = p[group_by].isna() | (p[group_by].astype(str).str.strip() == "")
+    if blank.any():                                  # a blank cell is still money spent: keep it in the table, under its own name
+        p[group_by] = p[group_by].where(~blank, "(left blank in the sheet)")
+        result.warnings.append(f"{int(blank.sum())} entries worth {inr(p.loc[blank, 'amount'].sum())} have nothing in the "
+                               f"'{ {'paid_to': 'Paid to', 'cashier': 'Cashier', 'item': 'Item', 'outlet': 'Outlet'}.get(group_by, group_by) }' column.")
     g = p.groupby(group_by).agg(entries=("row", "count"), amount=("amount", "sum"), no_bill=("no_bill_amount", "sum"),
                                 first=("date", "min")).reset_index()
     g = g.sort_values("first") if group_by == "month" else g.sort_values("amount", ascending=False)

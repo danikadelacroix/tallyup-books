@@ -8,6 +8,8 @@ from __future__ import annotations
 import calendar
 import re
 
+from . import tools
+
 _MONTHS = {"sep": 9, "sept": 9, "september": 9, "oct": 10, "october": 10, "nov": 11, "november": 11,
            "aug": 8, "august": 8, "dec": 12, "december": 12}
 
@@ -17,16 +19,40 @@ def _period(text: str, hints: dict) -> dict:
         return {"start_date": hints["last_month"][0], "end_date": hints["last_month"][1]}
     if "last week" in text:
         return {"start_date": hints["last_week"][0], "end_date": hints["last_week"][1]}
-    for word in re.findall(r"[a-z]+", text):
-        if word in _MONTHS:
-            month, year = _MONTHS[word], hints["year"]
-            return {"start_date": f"{year}-{month:02d}-01", "end_date": f"{year}-{month:02d}-{calendar.monthrange(year, month)[1]:02d}"}
-    return {}
+    months = [_MONTHS[word] for word in re.findall(r"[a-z]+", text) if word in _MONTHS]
+    if not months:
+        return {}
+    first, last, year = min(months), max(months), hints["year"]           # 'September to November' is the three months
+    return {"start_date": f"{year}-{first:02d}-01", "end_date": f"{year}-{last:02d}-{calendar.monthrange(year, last)[1]:02d}"}
 
 
-def guess(question: str, hints: dict) -> list[tuple[str, dict]]:
+def _outlets(text: str, names) -> list[str]:
+    """Outlets named in the question: the full name, or its first word when that is enough ('HSR', 'Electronic')."""
+    found = []
+    for name in names:
+        words = name.lower().split()
+        forms = {" ".join(words), "".join(words)} | ({words[0]} if len(words) > 1 and len(words[0]) >= 3 else set())
+        forms |= {"ecity", "e city"} if name == "Electronic City" else set()
+        if any(f" {form} " in text for form in forms):
+            found.append(name)
+    return found
+
+
+def guess(question: str, hints: dict, outlets=()) -> list[tuple[str, dict]]:
     """The function to run for a question, or an empty list if it is not one of the everyday ones."""
     text = " " + re.sub(r"[^a-z0-9 ]", " ", question.lower()) + " "
+    calls = _everyday(text, hints)
+    named = _outlets(text, outlets)
+    for name, args in calls if named else ():
+        if "outlets" not in tools.TOOLS[name][2]:
+            return []                       # the question is about one outlet and this report cannot be narrowed to it: do not answer for all
+        args["outlets"] = named
+        if len(named) == 1 and args.get("group_by") == ["outlet"]:
+            del args["group_by"]            # one outlet: there is nothing to rank it against
+    return calls
+
+
+def _everyday(text: str, hints: dict) -> list[tuple[str, dict]]:
     period = _period(text, hints)
     has = lambda *words: any(w in text for w in words)
 
@@ -53,10 +79,12 @@ def guess(question: str, hints: dict) -> list[tuple[str, dict]]:
         return [("bank_summary", {**period, **({"category": category} if category else {})})]
     if has("purchase", "bought", "spend on"):
         return [("purchases_summary", period)]
-    if has("outlet", "sales", "sold", "revenue", "best", "worst", "channel", "dine in", "takeaway"):
-        group = "channel" if has("channel", "dine in", "takeaway") and "outlet" not in text else "month" if has("month wise", "by month", "each month", "trend") else "outlet"
+    if has("outlet", "sales", "sold", " sell", "revenue", "best", "worst", "channel", "dine in", "takeaway"):
+        several_months = period and period["start_date"][:7] != period["end_date"][:7]
+        group = "channel" if has("channel", "dine in", "takeaway") and "outlet" not in text \
+            else "month" if has("month wise", "by month", "each month", "trend") or (several_months and "outlet" not in text) else "outlet"
         return [("sales_summary", {**period, "group_by": [group]})]
-    if has("data quality", "messy", "clean", "trust", "problems in the data"):
+    if has("data quality", "messy", "clean", "trust", "problem", "issues", "mistakes", "errors in"):
         return [("data_quality", {})]
     if has("summary", "overview", "position", "how are we doing", "where do we stand"):
         return [("open_balances", {})]

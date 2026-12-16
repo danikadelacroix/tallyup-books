@@ -11,7 +11,7 @@ from __future__ import annotations
 import pandas as pd
 
 from ..clean import Books
-from ..core import AskError, Fact, Result, Table, day, inr, resolve_period, source, span
+from ..core import AskError, Fact, Result, Table, day, inr, resolve_period, source, span, to_date
 from .common import name_list, pick_aggregators, pick_outlets
 
 DEDUCTIONS = [("commission", "Commission"), ("gst_on_commission", "GST on commission"),
@@ -44,6 +44,25 @@ def _sales(books: Books, aggregators: list[str], outlets: list[str], start, end)
     return s[s["outlet"].isin(outlets)] if outlets else s
 
 
+def _covered_sales(books: Books, settlements: pd.DataFrame) -> pd.DataFrame:
+    """POS rows for exactly the aggregator, outlet and order week of each settlement.
+
+    Swiggy and Zomato pay on different days, so the weeks 'paid in October' are not the same for the two.
+    One date range for both would count a week of sales that one of them settled in another month.
+    """
+    weeks = settlements[["aggregator", "outlet", "period_from", "period_to"]].drop_duplicates()
+    rows = books.sales.merge(weeks, left_on=["channel", "outlet"], right_on=["aggregator", "outlet"])
+    return rows[(rows["date"] >= rows["period_from"]) & (rows["date"] <= rows["period_to"])]
+
+
+def _spans(ranges: dict) -> str:
+    """One span if every aggregator covers the same days, otherwise 'Swiggy 28 Sep to 25 Oct 2026 and Zomato 21 Sep to 25 Oct 2026'."""
+    texts = {name: span(a, b) for name, (a, b) in ranges.items() if a <= b}
+    if len(set(texts.values())) <= 1:
+        return next(iter(texts.values()), "")
+    return " and ".join(f"{name} {text}" for name, text in texts.items())
+
+
 def _by_outlet(books: Books, aggregators, outlets, start, end, settlements: pd.DataFrame) -> pd.DataFrame:
     sales = _sales(books, aggregators, outlets, start, end).groupby("outlet")["net"].sum().rename("sales")
     paid = settlements.groupby("outlet").agg(expected=("expected", "sum"), received=("received", "sum"), short_by=("short_by", "sum"))
@@ -51,6 +70,39 @@ def _by_outlet(books: Books, aggregators, outlets, start, end, settlements: pd.D
     table["gap"] = (table["sales"] - table["received"]).round(2)
     table["gap_pct"] = (table["gap"] / table["sales"] * 100).where(table["sales"] > 0, 0.0).round(2)
     return table.sort_values("gap", ascending=False)
+
+
+def _payouts(n: int, who: str = "") -> str:
+    return f"{n} {who + ' ' if who else ''}payout{'' if n == 1 else 's'}"
+
+
+def _still_to_come(books: Books, aggregators: list[str], outlets: list[str], until) -> pd.DataFrame:
+    """Settlements the sheet lists as not yet due, with a payout date after the books close and up to `until`."""
+    p = books.payouts[books.payouts["aggregator"].isin(aggregators) & books.payouts["pending"]]
+    if outlets:
+        p = p[p["outlet"].isin(outlets)]
+    return p[(p["payout_date"] > books.end) & (p["payout_date"] <= until)].sort_values(["payout_date", "aggregator", "outlet"])
+
+
+def _expected_only(books: Books, who: str, coming: pd.DataFrame, asked: str, scope: str) -> Result:
+    """The answer for a period after the books close: nothing received yet, and what the sheet says is due."""
+    total = round(coming["expected"].sum(), 2)
+    result = Result(tool="aggregator_payouts", title=f"{who} payouts expected, {asked}{scope}")
+    result.facts += [Fact("Period asked", asked, "text"), Fact("Payouts not yet due", total, key=True),
+                     Fact("Settlements not yet due", len(coming), "count")]
+    result.headline = [
+        f"Nothing has reached the bank for {asked} yet: the books stop on {day(books.end)}.",
+        f"{_payouts(len(coming), who)} worth {inr(total)} {'is' if len(coming) == 1 else 'are'} due on "
+        f"{_days_text(sorted(coming['payout_date'].unique()))}{scope}, for orders from {_spans({n: (g['period_from'].min(), g['period_to'].max()) for n, g in coming.groupby('aggregator')})}.",
+    ]
+    result.tables.append(Table("Payouts not yet due", ["Aggregator", "Outlet", "Order week", "Payout date", "Expected"],
+                               ["text", "text", "text", "date", "inr"],
+                               [[r.aggregator, r.outlet, span(r.period_from, r.period_to), r.payout_date, r.expected] for r in coming.itertuples()],
+                               key=["Aggregator", "Outlet", "Expected"]))
+    result.reading.append("These are the settlements the sheet marks 'Pending - not yet due'. The amount is what is expected after "
+                          "commission and other charges, not money received.")
+    result.sources.append(source("Aggregator payouts", f"{who}, status Pending - not yet due, payout date in {asked}{scope}", len(coming)))
+    return result
 
 
 def aggregator_payouts(books: Books, aggregator: str = "both", start_date: str | None = None, end_date: str | None = None,
@@ -61,10 +113,22 @@ def aggregator_payouts(books: Books, aggregator: str = "both", start_date: str |
     basis = (basis or "paid_in_period").lower()
     if basis not in ("paid_in_period", "order_weeks"):
         raise AskError("basis must be paid_in_period or order_weeks.")
-    start, end, label, notes = resolve_period(books, start_date, end_date)
     who = " and ".join(aggregators)
     has, takes, its = ("have", "take", "their") if len(aggregators) > 1 else ("has", "takes", "its")
     scope = f", {name_list(chosen_outlets)}" if chosen_outlets else ""
+    asked_until = to_date(end_date, end=True, year=books.end.year)
+    coming = (_still_to_come(books, aggregators, chosen_outlets, asked_until)
+              if basis == "paid_in_period" and asked_until is not None and asked_until > books.end else books.payouts.iloc[0:0])
+    try:
+        start, end, label, notes = resolve_period(books, start_date, end_date)
+    except AskError:                                  # the whole period is after the books: say what is due then, if anything
+        asked_from = to_date(start_date, year=books.end.year)
+        coming = coming[coming["payout_date"] >= asked_from] if asked_from is not None and asked_from > books.end else coming.iloc[0:0]
+        if len(coming):
+            return _expected_only(books, who, coming, span(asked_from, asked_until), scope)
+        raise
+    after_close = (f"After the books close on {day(books.end)}, {_payouts(len(coming))} worth {inr(coming['expected'].sum())} "
+                   f"{'is' if len(coming) == 1 else 'are'} due on {_days_text(sorted(coming['payout_date'].unique()))}; not received yet.") if len(coming) else ""
 
     s = _settlements(books, aggregators, chosen_outlets, start, end, basis)
     result = Result(tool="aggregator_payouts", title=f"{who} payouts vs sales, {label}{scope}",
@@ -74,11 +138,14 @@ def aggregator_payouts(books: Books, aggregator: str = "both", start_date: str |
     if s.empty:
         result.headline = [f"No {who} settlements were {'paid' if basis == 'paid_in_period' else 'for orders'} in {label}{scope}."]
         result.sources.append(source("Aggregator payouts", f"{who}, {label}{scope}", 0))
+        if after_close:
+            result.headline.append(after_close)
+            result.facts.append(Fact(f"Payouts due after {day(books.end)}, up to {day(asked_until)}", round(coming["expected"].sum(), 2), key=True))
         return result
 
     # --- what the settlements say
-    weeks_from, weeks_to = s["period_from"].min(), s["period_to"].max()
-    order_span = span(weeks_from, weeks_to)
+    weeks = {name: (g["period_from"].min(), g["period_to"].max()) for name, g in s.groupby("aggregator")}
+    order_span = _spans(weeks)
     net_order_value = s["net_order_value"].sum()
     expected, received = s["expected"].sum(), s["received"].sum()
     due = s[~s["pending"]]
@@ -88,13 +155,14 @@ def aggregator_payouts(books: Books, aggregator: str = "both", start_date: str |
     credit_days = sorted(s.loc[s["received"] > 0, "payout_date"].unique())
 
     # --- what the POS says for the same days, and for the calendar period
-    same_days = _sales(books, aggregators, chosen_outlets, weeks_from, weeks_to)["net"].sum()
+    covered = _covered_sales(books, s)
+    same_days = covered["net"].sum()
     period_sales = _sales(books, aggregators, chosen_outlets, start, end)
     sales_net = period_sales["net"].sum()
-    earlier = _sales(books, aggregators, chosen_outlets, weeks_from, start - pd.Timedelta(days=1))["net"].sum() if weeks_from < start else 0.0
-    later_from = weeks_to + pd.Timedelta(days=1)
-    later = _sales(books, aggregators, chosen_outlets, later_from, end)["net"].sum() if later_from <= end else 0.0
-    beyond = _sales(books, aggregators, chosen_outlets, end + pd.Timedelta(days=1), weeks_to)["net"].sum() if weeks_to > end else 0.0
+    one_day = pd.Timedelta(days=1)
+    earlier = covered.loc[covered["date"] < start, "net"].sum()                 # sold before the period, settled by these payouts
+    beyond = covered.loc[covered["date"] > end, "net"].sum()                    # sold after the period (order-weeks reading only)
+    later = round(sales_net - covered.loc[(covered["date"] >= start) & (covered["date"] <= end), "net"].sum(), 2)   # sold in the period, not settled by these payouts
 
     paid_word = f"paid in {label}" if basis == "paid_in_period" else f"for order weeks touching {label}"
     result.facts += [
@@ -115,6 +183,8 @@ def aggregator_payouts(books: Books, aggregator: str = "both", start_date: str |
     ]
     if len(pending):
         result.facts.append(Fact("Payouts not yet due", round(pending["expected"].sum(), 2)))
+    if len(coming):
+        result.facts.append(Fact(f"Payouts due after {day(books.end)}, up to {day(asked_until)}", round(coming["expected"].sum(), 2)))
 
     # --- the answer in sentences
     lines = []
@@ -147,6 +217,8 @@ def aggregator_payouts(books: Books, aggregator: str = "both", start_date: str |
         lines.append(f"So it is short by {inr(short_total)}: " + "; ".join(items) + ".")
     else:
         lines.append("Every payout that was due arrived in full.")
+    if after_close:
+        lines.append(after_close)
     result.headline = lines
 
     # --- tables
@@ -201,11 +273,11 @@ def aggregator_payouts(books: Books, aggregator: str = "both", start_date: str |
     if abs(bridge + beyond - net_order_value) < 0.011 and (earlier or later or beyond):
         parts = [f"{label} sales {inr(sales_net)}"]
         if earlier:
-            parts.append(f"plus {inr(earlier)} for {span(weeks_from, start - pd.Timedelta(days=1))}")
+            parts.append(f"plus {inr(earlier)} for {_spans({n: (a, min(b, start - one_day)) for n, (a, b) in weeks.items()})}")
         if later:
-            parts.append(f"minus {inr(later)} for {span(later_from, end)} (paid later)")
+            parts.append(f"minus {inr(later)} for {_spans({n: (max(b + one_day, start), end) for n, (a, b) in weeks.items()})} (paid later)")
         if beyond:
-            parts.append(f"plus {inr(beyond)} for {span(end + pd.Timedelta(days=1), weeks_to)}")
+            parts.append(f"plus {inr(beyond)} for {_spans({n: (max(a, end + one_day), b) for n, (a, b) in weeks.items()})}")
         result.reading.append("Timing bridge: " + ", ".join(parts) + f" = {inr(net_order_value)}.")
         result.facts += [Fact("Timing: sales before the period that were paid in it", round(earlier, 2)),
                          Fact("Timing: sales in the period paid after it", round(later, 2))]

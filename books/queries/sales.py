@@ -159,7 +159,17 @@ def sales_summary(books: Books, start_date: str | None = None, end_date: str | N
             if dim == "weekday" and rank == "net" and view == "basic":
                 rank = "per_day"
                 result.reading.append("Weekdays are compared on average net sales per day, since the period has unequal numbers of each weekday.")
-            ranked = grouped.sort_values(rank, ascending=False)
+            rankable = grouped
+            if dim in ("week", "month"):             # a week or month cut short by the period is not a fair "lowest"
+                first_day = grouped[columns[0]]
+                last_day = first_day + (pd.Timedelta(days=6) if dim == "week" else pd.offsets.MonthEnd(0))
+                whole = (first_day >= start) & (last_day <= end)
+                if (~whole).any() and whole.sum() >= 2:
+                    rankable = grouped[whole]
+                    cut = [_label(dim, k) for k in first_day[~whole]]
+                    result.reading.append(f"{' and '.join(cut)} {'is' if len(cut) == 1 else 'are'} only part of a {dim} in {label}, "
+                                          f"so {'it is' if len(cut) == 1 else 'they are'} left out of the highest and lowest.")
+            ranked = rankable.sort_values(rank, ascending=False)
             best, worst = ranked.iloc[0], ranked.iloc[-1]
             metric = {"net": "net sales", "gross": "gross sales", "orders": "orders", "aov": "average order value",
                       "discounts": "discounts", "after_charges": "net sales after aggregator charges",

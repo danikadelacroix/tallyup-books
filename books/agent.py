@@ -30,8 +30,8 @@ NOTES_IN_CHAT = 2
 
 CANNOT = ("I can only answer from the books I have: sales, Swiggy and Zomato payouts, vendor bills, catering invoices, "
           "petty cash, cash and UPI counts, and the bank statement. Try asking it another way, or send /help for examples.")
-BASIC_NOTE = ("(Basic mode: the language model is unavailable right now, so this is the standard answer and follow-ups "
-              "may not be understood.)")
+BASIC_NOTE = ("(Basic mode: the language model is unavailable right now, so this is the standard report for your question. "
+              "A name or condition in it may not have been applied, and follow-ups may not be understood.)")
 DOWN = ("I could not reach the language model just now, and this is not one of the everyday questions I can answer without it. "
         "Please try again in a minute.")
 
@@ -115,6 +115,7 @@ Rules:
 - A follow-up ("and Swiggy?", "what about October?", "break that down by outlet", "why?") continues the earlier question: reuse the earlier function and arguments and change only what the follow-up changes.
 - "Paid us" or "payout" in a period means money that reached the bank in that period (basis paid_in_period), unless they say "for orders in" or "order weeks".
 - "Best" outlet or channel means highest net sales unless they name another measure.
+- When they name an outlet, vendor, client or cashier, pass that name in the arguments as they wrote it, even if you do not recognise it. Never leave it out or answer for all of them instead: the function says so if the books have no such name.
 - If the books do not hold what they ask (profit, cost of food sold, stock, menu items or dishes, staff attendance, individual customers, budgets, forecasts, tax advice), do not call a function. Say in one or two short sentences that the books do not have it and name the closest thing you can tell them. Do not state any figure in that reply.
 - If the question is truly unclear, ask one short question. If a sensible default exists, use it instead of asking.
 - For a greeting or thanks, reply in one short friendly line and say what you can help with.
@@ -130,6 +131,8 @@ Rules:
 - "answer_draft" is a correct plain answer; rephrase and trim it to fit the question rather than repeating all of it.
 - A fact marked "must_state" is what the question is asking for. It must appear in your reply.
 - If a fact is marked as an estimate, call it an estimate.
+- If the question has an amount of its own (a target or a guess, as in "did we cross 30 lakh?"), do not repeat that amount. Give the figure from the result and say whether it is above or below what they asked about.
+- Keep each figure next to the outlet, vendor, client or month it belongs to. A negative figure is a shortfall or a fall: say short, down or minus.
 - If "pdf_attached" is true, say in a few words that the full list is in the PDF. Otherwise do not mention a PDF.
 - Plain text only: no markdown, no asterisks, no tables, no headings. Short lines. You may use "•" for a short list.
 - Do not add sources, notes or caveats of your own; a notes section is added below your reply automatically.
@@ -172,6 +175,7 @@ class Agent:
     def __init__(self, books: Books, llm, memory: Memory | None = None, today: dt.date | None = None):
         self.books, self.llm, self.memory = books, llm, memory or Memory()
         self.hints = period_hints(books, today)
+        self.about_the_books = f"{day(books.start)} {day(books.end)} {self.hints['start']} {self.hints['end']} {len(books.outlet_names)} outlets"
         self.system = route_prompt(books, self.hints)
         self.declarations = tools.declarations()
 
@@ -206,11 +210,13 @@ class Agent:
         return Reply(text=text, body=body, results=results, wants_pdf=pdf, heard=said_back, note=note, files=files, meta=meta)
 
     def last_results(self, chat: str) -> list[Result]:
-        """The results behind the latest answer in a chat, worked out again from the functions that were run."""
-        for turn in reversed(self.memory.recall(chat)):
-            if turn.calls:
-                return [tools.call(self.books, name, args) for name, args in turn.calls]
-        return []
+        """The results behind the latest answer in a chat, worked out again from the functions that were run.
+
+        Only the latest turn counts: after a question the books could not answer there is nothing to send,
+        and an older answer must not be passed off as the last one.
+        """
+        turns = self.memory.recall(chat)
+        return [tools.call(self.books, name, args) for name, args in turns[-1].calls] if turns else []
 
     def hear(self, audio: bytes, mime_type: str = "audio/ogg") -> str:
         """A voice note as text, or '' if nothing could be made out."""
@@ -241,7 +247,7 @@ class Agent:
         except LLMError as exc:
             log.warning("model unavailable for routing: %s", exc)
             meta["mode"] = "basic"
-            return ([] if problem else basic.guess(question, self.hints)), ""
+            return ([] if problem else basic.guess(question, self.hints, self.books.outlet_names)), ""
 
     def _run(self, calls: list, meta: dict) -> tuple[list[Result], list[str]]:
         results, errors = [], []
@@ -267,7 +273,12 @@ class Agent:
                    "results": [r.for_llm(ROWS_FOR_MODEL) for r in results], "could_not_answer": errors}
         prompt = json.dumps(payload, ensure_ascii=False, default=str)
         def problems(draft: str) -> tuple[list[str], list[str]]:
-            return guard.check(draft, results, question + " ".join(errors), ROWS_FOR_MODEL), guard.left_out(draft, results)
+            try:
+                return (guard.check(draft, results, question, ROWS_FOR_MODEL, also=" ".join(errors), names=tuple(self.books.outlet_names)),
+                        guard.left_out(draft, results))
+            except Exception:                       # a reply that cannot be checked is not sent
+                log.exception("the guard could not check a reply")
+                return ["the reply could not be checked"], []
 
         try:
             draft = self.llm.write(WRITE_PROMPT, prompt)
@@ -276,7 +287,8 @@ class Agent:
                 meta["guard"] = "passed"
                 return _tidy(draft)
             meta["guard_rejected"] = wrong + missing
-            again = (f" It used figures that are not in the result: {', '.join(wrong)}. Use only figures copied from the result." if wrong else "") \
+            again = (f" These did not match the result: {'; '.join(wrong)}. Use only figures copied from the result, "
+                     "each next to the name it belongs to, and do not repeat an amount that is only in the question." if wrong else "") \
                 + (f" It left out what the question asks for: {'; '.join(missing)}. State it." if missing else "")
             draft = self.llm.write(WRITE_PROMPT, prompt + "\n\nYour last draft was not sent." + again + " Write the reply again.")
             wrong, missing = problems(draft)
@@ -296,8 +308,9 @@ class Agent:
             return " ".join(errors)
         if not said:
             return DOWN if meta["mode"] == "basic" else CANNOT
-        allowed = {abs(v) for _, v in guard.numbers_in(question + " " + " ".join(errors) + " " + self.system)}
-        invented = [raw for raw, value in guard.numbers_in(said) if abs(value) not in allowed]
+        # With nothing computed, the only figures it may repeat are the ones that describe the books themselves
+        # (the dates they cover, how many outlets) and those in an error message the code wrote. Not what the user typed.
+        invented = guard.unbacked(said, " ".join(errors) + " " + self.about_the_books)
         if invented:
             meta["guard"] = "blocked a figure with no computation behind it"
             meta["guard_rejected"] = invented
