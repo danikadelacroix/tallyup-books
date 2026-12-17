@@ -6,6 +6,8 @@ Books on Chat is a Telegram assistant for Namma Oota Kitchens, a sample restaura
 
 Open [the Telegram bot](https://t.me/tallyup_books_bot), press **Start**, and ask a question.
 
+Watch [the demo video](https://drive.google.com/file/d/1ESGEbbgYKLeO7rRcOweNSD_u1j9kWM4f/view?usp=sharing) to see it answer seven questions, including a voice note.
+
 - How much did Zomato pay us in October, and does it match our sales?
 - Which vendors haven’t we paid, and how much do we owe them?
 - Which outlet did best last month?
