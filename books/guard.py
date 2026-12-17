@@ -196,6 +196,18 @@ def _groups(results: list[Result], names: tuple[str, ...]) -> list[tuple[dict[st
     return groups
 
 
+def totals_of(results: list[Result], name: str) -> set[float]:
+    """Sales totals of the tables where this name is one of several rows."""
+    totals = set()
+    for result in (r for r in results if r.tool == "sales_summary"):
+        for table in result.tables:
+            if len(table.rows) > 1 and any(str(row[0]) == name for row in table.rows):
+                for i, kind in enumerate(table.kinds):
+                    if kind == "inr":
+                        totals.add(round(abs(sum(row[i] for row in table.rows if _value(row[i]) is not None)), 2))
+    return totals
+
+
 def _clauses(text: str) -> list[str]:
     """Sentences, cut again at 'and' or ';' when each side carries its own figure."""
     out = []
@@ -277,6 +289,10 @@ def check(reply: str, results: list[Result], question: str = "", rows_shown: int
                         continue
                     if not any(value in figures and _finder(n).search(text) for n in mentioned for text, figures in rows):
                         flag(f"{raw} (not the figure for {' or '.join(mentioned)})")
+                for group, mentioned, rows in named:
+                    if len(mentioned) == 1 and not any(abs(v) in group[mentioned[0]] for _, v, _, _ in _mentions(clause)) \
+                            and value in totals_of(results, mentioned[0]):
+                        flag(f"{raw} (the total of all rows, not the figure for {mentioned[0]})")
             # 5. signs and estimates
             if value in kinds["negative"] and not re.search(r"[-−]", before) and not _DOWN.search(clause):
                 flag(f"{raw} (it is negative in the result: say short, down or minus)")

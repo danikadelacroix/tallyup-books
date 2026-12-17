@@ -4,7 +4,7 @@ import datetime as dt
 import pytest
 
 from books import basic
-from books.agent import CANNOT, Agent, period_hints
+from books.agent import CANNOT, UNSURE, Agent, period_hints
 from books.llm import Choice, LLMError, ScriptedLLM
 
 TODAY = dt.date(2026, 12, 15)
@@ -117,7 +117,7 @@ def test_reset_forgets_the_conversation(books):
     agent.answer("c1", "How much did Zomato pay us in October?")
     agent.forget("c1")
     agent.answer("c1", "and Swiggy?")
-    assert [c for c in llm.seen if c["job"] == "choose"][-1]["prompt"] == "and Swiggy?"
+    assert [c for c in llm.seen if c["job"] == "choose"][1]["prompt"].startswith("and Swiggy?")       # no earlier turns above it
 
 
 def test_question_the_books_cannot_answer(books):
@@ -186,14 +186,15 @@ def test_an_amount_typed_in_the_question_cannot_come_back_as_an_answer(books):
 
 
 def test_a_follow_up_about_another_month_is_not_answered_from_the_earlier_result(books):
-    """'And November?' answered by re-running October and calling it November: every figure is real, the month is not."""
-    stale = "In November 2026 Zomato paid ₹23,00,066.65 into the bank."
-    agent, llm = make(books, [Choice([ZOMATO_OCT]), Choice([ZOMATO_OCT])], [GOOD, stale, stale])
+    """'And in November?' answered by running October again: the call is refused before anything is computed."""
+    november = ("aggregator_payouts", {"aggregator": "zomato", "start_date": "2026-11-01", "end_date": "2026-11-30"})
+    right = "Zomato paid ₹18,81,799.09 into the bank in November 2026."
+    agent, llm = make(books, [Choice([ZOMATO_OCT]), Choice([ZOMATO_OCT]), Choice([november])], [GOOD, right])
     agent.answer("c1", "How much did Zomato pay us in October?")
-    reply = agent.answer("c1", "and in November?")
-    assert "In November 2026" not in reply.text and reply.meta["guard"].startswith("failed twice")
-    assert reply.text.startswith("Zomato paid ₹23,00,066.65 into the bank in October 2026")       # the computed answer says which month it is
-    assert "November (the result is not for that month)" in llm.seen[-1]["prompt"]
+    assert agent.answer("c1", "and in November?").text.startswith(right)
+    agent, _ = make(books, [Choice([ZOMATO_OCT])] * 3, [GOOD])           # the model gets it wrong twice: no figure at all
+    agent.answer("c1", "How much did Zomato pay us in October?")
+    assert agent.answer("c1", "and in November?").text == UNSURE
 
 
 def test_a_figure_given_to_the_wrong_outlet_is_never_sent(books):
@@ -234,3 +235,11 @@ def test_model_down_an_outlet_question_is_answered_for_that_outlet_only(books):
     agent, _ = make(books)
     reply = agent.answer("c1", "How much did Koramangala sell in November?")
     assert "₹24,01,319" in reply.text and "₹1,45,88,351" not in reply.text and "may not have been applied" in reply.text
+
+
+def test_garbled_arguments_twice_still_get_the_right_report(books):
+    """Seen in a live run: the model sent an argument that does not exist, twice."""
+    garbled = Choice([("vendor_payables", {"kind": "owed"})])
+    agent, _ = make(books, [garbled, garbled], ["You owe the five Green Valley vendors ₹4,18,147.60."])
+    reply = agent.answer("c1", "What do we owe the Green Valley vendors?")
+    assert reply.text.startswith("You owe the five Green Valley vendors ₹4,18,147.60.")

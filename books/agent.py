@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 
 import pandas as pd
 
-from . import basic, guard, tools
+from . import asked, basic, guard, tools
 from .clean import Books
 from .core import AskError, Result, day
 from .llm import LLMError
@@ -32,6 +32,9 @@ CANNOT = ("I can only answer from the books I have: sales, Swiggy and Zomato pay
           "petty cash, cash and UPI counts, and the bank statement. Try asking it another way, or send /help for examples.")
 BASIC_NOTE = ("(Basic mode: the language model is unavailable right now, so this is the standard report for your question. "
               "A name or condition in it may not have been applied, and follow-ups may not be understood.)")
+UNSURE = ("I was not sure I had the right outlet, name or dates for that, so I have not given a figure. "
+          "Please ask again with the name and the month, for example: Whitefield sales in October.")
+UNSURE_PART = "I could not match one part of your question to the books, so it is not answered here. Please ask that part on its own."
 DOWN = ("I could not reach the language model just now, and this is not one of the everyday questions I can answer without it. "
         "Please try again in a minute.")
 
@@ -166,6 +169,13 @@ def chat_footer(results: list[Result], pdf: bool, level: int = 0) -> str:
     return "\n".join(lines)
 
 
+def _for_the_owner(errors: list[str], meta: dict, instead: str) -> list[str]:
+    """Messages written to correct the model's call make no sense to the person asking: replace them with one plain line."""
+    internal = meta.get("refused") or []
+    plain = [e for e in errors if e not in internal]
+    return plain + [instead] if len(plain) < len(errors) else plain
+
+
 def asks_for_file(question: str) -> bool:
     text = question.lower()
     return any(word in text for word in ("pdf", "report", "document", "file", "statement", "full list", "export", "print"))
@@ -187,11 +197,15 @@ class Agent:
         question = question.strip()
         meta = {"question": question, "voice": heard, "calls": [], "mode": "model", "guard": "not needed"}
         calls, said = self._choose(chat, question, meta)
-        results, errors = self._run(calls, meta)
+        results, errors = self._run(chat, question, calls, meta)
 
         if calls and not results:                 # every call failed: let the model fix its arguments once, or explain
-            calls, said = self._choose(chat, question, meta, problem="; ".join(errors))
-            results, errors = self._run(calls, meta) if calls else ([], errors)
+            calls, said = self._choose(chat, question, meta, problem="; ".join(e.rstrip(".") for e in errors))
+            results, errors = self._run(chat, question, calls, meta) if calls else ([], errors)
+            if not results and any("cannot be narrowed by" in e for e in errors):
+                # garbled arguments twice: the keyword rules pick the report, still checked against the question
+                routed = basic.guess(question, self.hints, self.books.outlet_names)
+                results, errors = self._run(chat, question, routed, meta) if routed else ([], errors)
 
         if results:
             pdf = files and (asks_for_file(question) or any(len(t.rows) > ROWS_IN_CHAT for r in results for t in r.tables))
@@ -249,8 +263,13 @@ class Agent:
             meta["mode"] = "basic"
             return ([] if problem else basic.guess(question, self.hints, self.books.outlet_names)), ""
 
-    def _run(self, calls: list, meta: dict) -> tuple[list[Result], list[str]]:
-        results, errors = [], []
+    def _run(self, chat: str, question: str, calls: list, meta: dict) -> tuple[list[Result], list[str]]:
+        turns, results = self.memory.recall(chat), []
+        chosen = calls
+        calls, errors = asked.settle(question, calls, self.books, self.hints, turns[-1].calls if turns else None)
+        meta["refused"] = list(errors)
+        if errors or calls != chosen:
+            meta["model_chose"] = [{"name": name, "args": args} for name, args in chosen]      # kept in the log when the code changed it
         for name, args in calls:
             meta["calls"].append({"name": name, "args": args})
             try:
@@ -265,12 +284,12 @@ class Agent:
     def _word(self, question: str, results: list[Result], errors: list[str], pdf: bool, meta: dict) -> str:
         fallback = "\n\n".join(r.as_text(ROWS_IN_CHAT, pdf) for r in results)
         if errors:
-            fallback += "\n\n" + " ".join(errors)
+            fallback += "\n\n" + " ".join(_for_the_owner(errors, meta, UNSURE_PART))
         if meta["mode"] == "basic":
             meta["guard"] = "not needed (no model text)"
             return fallback
         payload = {"question": question, "pdf_attached": pdf,
-                   "results": [r.for_llm(ROWS_FOR_MODEL) for r in results], "could_not_answer": errors}
+                   "results": [r.for_llm(ROWS_FOR_MODEL) for r in results], "could_not_answer": _for_the_owner(errors, meta, UNSURE_PART)}
         prompt = json.dumps(payload, ensure_ascii=False, default=str)
         def problems(draft: str) -> tuple[list[str], list[str]]:
             try:
@@ -305,7 +324,7 @@ class Agent:
     def _plain(self, question: str, said: str, errors: list[str], meta: dict) -> str:
         """A reply with no computed result behind it: a clarification, a refusal, or an error. It may not carry figures."""
         if errors and not said:
-            return " ".join(errors)
+            return " ".join(_for_the_owner(errors, meta, UNSURE))
         if not said:
             return DOWN if meta["mode"] == "basic" else CANNOT
         # With nothing computed, the only figures it may repeat are the ones that describe the books themselves

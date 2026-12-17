@@ -24,6 +24,7 @@ Follow-ups work ("and Swiggy?", "break that down by outlet"). So do questions ab
 ```
 question on Telegram (text or voice note)
    -> the model picks which tested query function to run, and its arguments
+   -> the call is checked against the question: same outlet, vendor, month
    -> plain Python (pandas) computes the answer from the cleaned sheet
    -> the model words the reply from that result only
    -> a number guard checks the reply against the result
@@ -32,7 +33,9 @@ question on Telegram (text or voice note)
 
 The rule I built around: **the model never does arithmetic.** It only chooses which function to run and phrases the result. Its wording is then checked against what the function produced, and a reply that fails is written once more, or thrown away and replaced by the plain computed answer. If the model is down or out of quota, the everyday questions are still answered by keyword routing with the same functions.
 
-What the guard checks, in `books/guard.py`:
+Before anything is computed, `books/asked.py` compares the question with the call. Asked for Whitefield's October sales, a model that forgets the outlet would get a correctly computed figure for the whole chain, and no check on the reply could tell. So a dropped filter is filled in from the question, a call for a different outlet, vendor or month is refused and tried again, and if it is still wrong the bot says it was not sure instead of giving a figure.
+
+What the guard then checks in the reply, in `books/guard.py`:
 
 1. Every figure in the reply exists in the result. A typo, a rounding ("about 23 lakh") or a percentage the model worked out itself fails. An amount the user typed does not count as proof: "did we cross 30 lakh?" cannot come back as "yes, 30 lakh".
 2. A figure is the right kind. A rupee amount must be a computed rupee amount, a percentage a computed percentage, and "31 vendors" a computed count of vendors.
@@ -52,6 +55,7 @@ Money is only ever added up by the tested functions. In one live run the model a
 | `books/queries/` | The query functions: sales, aggregator payouts, vendor payables, cash after paying, purchases, catering, money to chase, cash desk, bank, overview. |
 | `books/tools.py` | The list of functions the model can pick from. |
 | `books/agent.py` | The flow above, plus short per-chat memory for follow-ups. |
+| `books/asked.py` | Checks that the call uses the outlet, vendor, client and period the question names. |
 | `books/guard.py` | The number guard. |
 | `books/sqltool.py` | Last resort for questions no function covers (seats, managers, "on how many days..."): one read-only SQL query, shown in the reply. It can look things up and count. It cannot add up money. |
 | `books/report.py` | The PDF for long answers. |
@@ -69,7 +73,7 @@ Money is only ever added up by the tested functions. In one live run the model a
 5. **A live run.** 23 questions (the samples, follow-ups, named vendors and clients, messy rows, and three the books cannot answer) were asked through the Telegram code path with the real model, and each reply was compared with figures worked out from the raw sheet.
 6. **A second look, done separately.** 45 answers were worked out again straight from the workbook without using any of this code. 3 of mine were wrong (Swiggy and Zomato asked together shared one date range, "largest" followed the sort order, petty cash by payee dropped the rows with no payee). All three are fixed and each is now a test. Then the guard was attacked on purpose with replies built to slip past it. What got through (a right figure next to the wrong outlet, an amount echoed from the question, a made-up percentage) is why the guard has checks 2 to 5 above, and each attack is now a test.
 
-Run them with `pytest` (312 tests, about 5 seconds, no keys needed).
+Run them with `pytest` (354 tests, about 5 seconds, no keys needed).
 
 ## Messy data I found, and what I do about it
 
@@ -129,5 +133,6 @@ Hosted, it is one small web app (`python -m books.bot`; `render.yaml` has the se
 - Chat memory is kept in the process: a restart forgets the conversation.
 - It runs on Gemini's free tier, which has a daily request limit per model. The two small, fast models come first in the list and the larger ones are fallbacks. If a model is busy or out of quota the next one is tried, and if none answers the bot drops to keyword mode and says so. Keyword mode covers the everyday questions only.
 - The SQL fallback is less tested than the named functions, which is why it may only look up and count, its reply always shows the query it ran, and it says it is not one of the tested reports. It refuses a query that adds up money, reads no table, uses today's date, or returns a number typed into the query. The check on adding up money reads the query text, so a column renamed inside a sub-query would get past it.
+- The check on the question reads names and months written in English letters, so a name typed in Hindi script is left to the model. It also does not judge words like "overdue".
 - The guard checks figures, their kind and the names next to them. It does not understand meaning: a right figure described with the wrong word (an outstanding amount called "overdue") would still pass. The "how I read it" line under each answer is there for that.
 - WhatsApp is written and tested as a second channel but not switched on. A Twilio trial number only talks to the phone that owns the account, so opening it to others needs a registered WhatsApp Business number.
