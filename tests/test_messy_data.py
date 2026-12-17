@@ -119,5 +119,5 @@ def test_a_period_outside_the_books_is_refused(books):
 
 def test_data_quality_report_lists_the_problems(books):
     r = tools.call(books, "data_quality", {})
-    assert fact(r, "Tie-out checks passing") == fact(r, "Tie-out checks run") == 14
+    assert fact(r, "Tie-out checks passing") == fact(r, "Tie-out checks run") == 15
     assert len(table(r, "Data problems").rows) == fact(r, "Kinds of data problem found") >= 9

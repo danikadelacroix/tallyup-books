@@ -41,7 +41,7 @@ def log_file(tmp_path, monkeypatch):
 
 
 def channel(books, choices=None, texts=None, heard="", allowed=()):
-    agent = Agent(books, ScriptedLLM(choices, texts, heard), today=dt.date(2026, 12, 15))
+    agent = Agent(books, ScriptedLLM(choices, texts, heard), today=dt.date(2026, 12, 15), worded=True)
     return TelegramChannel(Desk(agent, slash=True), FakeTelegram(), set(allowed), "secret")
 
 
@@ -141,3 +141,60 @@ def test_a_runaway_reply_is_two_messages_at_most(books):
     from books.chat import Out, chunks
     huge = Out("x", answer=Reply(text="word " * 40_000, body="word " * 40_000))
     assert len(huge.within(8000)) <= 8000 and len(chunks(huge.within(8000), 4000)) <= 3
+
+
+def test_health_says_not_ready_when_nothing_is_running(monkeypatch):
+    """No key and no bot token: the app is up but cannot answer, and the health check must not say it can."""
+    for name in ("GEMINI_API_KEY", "TELEGRAM_BOT_TOKEN", "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN"):
+        monkeypatch.setenv(name, "")
+    monkeypatch.setattr(bot, "telegram", None)
+    monkeypatch.setattr(bot, "whatsapp", None)
+    with TestClient(bot.app) as client:
+        reply = client.get("/health")
+        assert reply.status_code == 503 and reply.json() == {"ok": False, "whatsapp": False, "telegram": False, "why": ["GEMINI_API_KEY is missing"]}
+
+
+def test_the_app_does_not_answer_from_books_that_fail_their_checks(monkeypatch):
+    from books.checks import Check
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:abc")
+    monkeypatch.setattr(bot, "telegram", None)
+    monkeypatch.setattr(bot, "whatsapp", None)
+    monkeypatch.setattr(bot, "run_checks", lambda books: [Check("Summary sales by outlet", False, "off by ₹10")])
+    with TestClient(bot.app) as client:
+        reply = client.get("/health")
+        assert reply.status_code == 503 and bot.telegram is None and "Summary sales by outlet" in reply.json()["why"][0]
+        assert client.post("/telegram/webhook", json=message("/start")).status_code == 403
+
+
+def test_two_quick_messages_in_one_chat_are_answered_one_after_the_other(books):
+    """Telegram delivers each message on its own thread. A follow-up must not be answered before the question it builds on is remembered."""
+    import threading, time
+    t = channel(books)
+    running, most = [], []
+
+    def slow(chat_id, message):
+        running.append(1)
+        most.append(len(running))
+        time.sleep(0.05)
+        running.pop()
+    t._respond = slow
+    threads = [threading.Thread(target=t.handle, args=(message("hi", update_id=n),)) for n in range(1, 5)]
+    [th.start() for th in threads]
+    [th.join() for th in threads]
+    assert len(most) == 4 and max(most) == 1
+
+
+def test_text_typed_into_a_money_column_is_noticed_not_zeroed_quietly(books, tmp_path):
+    import openpyxl
+    from books.checks import failed, run_checks
+    from books.clean import DATA_FILE, load_books
+    assert not [n for n in books.notes if n.tab == "Amounts"] and not failed(run_checks(books))       # the sheet as given is clean
+    wb = openpyxl.load_workbook(DATA_FILE, data_only=True)
+    sheet = wb["Daily sales"]
+    header = [c.value for c in sheet[1]]
+    sheet.cell(row=2, column=header.index(next(h for h in header if h and "Gross" in str(h))) + 1).value = "12,000 approx"
+    wb.save(tmp_path / "typo.xlsx")
+    broken = load_books(tmp_path / "typo.xlsx")
+    assert [n.count for n in broken.notes if n.tab == "Amounts"] == [1]
+    assert "Every amount in the sheet is a number" in [c.name for c in failed(run_checks(broken))]

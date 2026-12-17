@@ -1,15 +1,20 @@
-"""One question in, one checked reply out.
+"""One question in, one reply out.
 
-    question -> model picks a query function -> Python computes -> model words the reply
-             -> number guard checks every figure -> reply + where the numbers came from
+    question -> model picks a query function -> the call is checked against the question
+             -> Python computes -> the same code writes the reply -> reply + where the numbers came from
 
-The model is used twice (to choose and to word) and is never trusted with a figure.
+The model chooses the report. It never does arithmetic and, by default, never writes a figure either:
+the reply is the text the query function produced. A number guard can check that every figure in a reply
+exists in the result, but it cannot check the words around it ("net sales ₹1,74,98,579" passes although that
+is the gross figure). So letting the model word the reply is an option (worded=True, WORDED_REPLIES=1), with
+the guard on, and it is off unless asked for.
 """
 from __future__ import annotations
 
 import calendar
 import datetime as dt
 import json
+import re
 import logging
 import time
 from dataclasses import dataclass, field
@@ -31,7 +36,7 @@ NOTES_IN_CHAT = 2
 CANNOT = ("I can only answer from the books I have: sales, Swiggy and Zomato payouts, vendor bills, catering invoices, "
           "petty cash, cash and UPI counts, and the bank statement. Try asking it another way, or send /help for examples.")
 BASIC_NOTE = ("(Basic mode: the language model is unavailable right now, so this is the standard report for your question. "
-              "A name or condition in it may not have been applied, and follow-ups may not be understood.)")
+              "The names and dates in your question were applied by rule; any other condition in it may not have been.)")
 UNSURE = ("I was not sure I had the right outlet, name or dates for that, so I have not given a figure. "
           "Please ask again with the name and the month, for example: Whitefield sales in October.")
 UNSURE_PART = "I could not match one part of your question to the books, so it is not answered here. Please ask that part on its own."
@@ -169,11 +174,31 @@ def chat_footer(results: list[Result], pdf: bool, level: int = 0) -> str:
     return "\n".join(lines)
 
 
+def computed_text(results: list[Result], pdf: bool) -> str:
+    """The reply as the query functions wrote it. A list an earlier part already showed is not printed twice."""
+    parts, shown = [], []
+    for result in results:
+        first = result.tables[0] if result.tables else None
+        listed = (first.title, first.shown_rows(ROWS_IN_CHAT)) if first else None
+        parts.append(result.as_text(ROWS_IN_CHAT, pdf, table=listed not in shown))
+        shown.append(listed)
+    text = "\n\n".join(parts)
+    return text + "\n\nThe full detail is in the PDF." if pdf and "PDF" not in text else text
+
+
 def _for_the_owner(errors: list[str], meta: dict, instead: str) -> list[str]:
     """Messages written to correct the model's call make no sense to the person asking: replace them with one plain line."""
     internal = meta.get("refused") or []
     plain = [e for e in errors if e not in internal]
     return plain + [instead] if len(plain) < len(errors) else plain
+
+
+_ARGUMENT_SLIP = re.compile(r"cannot be narrowed by|\bmust be\b|\bcan be up to\b|as a date\. Use a form")
+
+
+def _to_the_owner(errors: list[str]) -> list[str]:
+    """The messages the question check wrote for the person asking, such as 'November has 30 days'."""
+    return list(dict.fromkeys(e for e in errors if isinstance(e, asked.ForOwner)))
 
 
 def asks_for_file(question: str) -> bool:
@@ -182,8 +207,9 @@ def asks_for_file(question: str) -> bool:
 
 
 class Agent:
-    def __init__(self, books: Books, llm, memory: Memory | None = None, today: dt.date | None = None):
+    def __init__(self, books: Books, llm, memory: Memory | None = None, today: dt.date | None = None, worded: bool = False):
         self.books, self.llm, self.memory = books, llm, memory or Memory()
+        self.worded = worded                       # True: the model rephrases the computed answer, and the guard checks it
         self.hints = period_hints(books, today)
         self.about_the_books = f"{day(books.start)} {day(books.end)} {self.hints['start']} {self.hints['end']} {len(books.outlet_names)} outlets"
         self.system = route_prompt(books, self.hints)
@@ -199,12 +225,12 @@ class Agent:
         calls, said = self._choose(chat, question, meta)
         results, errors = self._run(chat, question, calls, meta)
 
-        if calls and not results:                 # every call failed: let the model fix its arguments once, or explain
+        if calls and not results and not _to_the_owner(errors):     # every call failed: let the model fix its arguments once, or explain
             calls, said = self._choose(chat, question, meta, problem="; ".join(e.rstrip(".") for e in errors))
             results, errors = self._run(chat, question, calls, meta) if calls else ([], errors)
-            if not results and any("cannot be narrowed by" in e for e in errors):
+            if not results and any(_ARGUMENT_SLIP.search(e) for e in errors):
                 # garbled arguments twice: the keyword rules pick the report, still checked against the question
-                routed = basic.guess(question, self.hints, self.books.outlet_names)
+                routed = basic.guess(question, self.hints, self.books.outlet_names, self._before(chat))
                 results, errors = self._run(chat, question, routed, meta) if routed else ([], errors)
 
         if results:
@@ -261,32 +287,45 @@ class Agent:
         except LLMError as exc:
             log.warning("model unavailable for routing: %s", exc)
             meta["mode"] = "basic"
-            return ([] if problem else basic.guess(question, self.hints, self.books.outlet_names)), ""
+            return ([] if problem else basic.guess(question, self.hints, self.books.outlet_names, self._before(chat))), ""
+
+    def _before(self, chat: str) -> list | None:
+        """The calls behind the previous answer in this chat."""
+        turns = self.memory.recall(chat)
+        return turns[-1].calls if turns else None
 
     def _run(self, chat: str, question: str, calls: list, meta: dict) -> tuple[list[Result], list[str]]:
-        turns, results = self.memory.recall(chat), []
-        chosen = calls
-        calls, errors = asked.settle(question, calls, self.books, self.hints, turns[-1].calls if turns else None)
-        meta["refused"] = list(errors)
+        results, chosen = [], calls
+        calls, refused, notes = asked.settle(question, calls, self.books, self.hints, self._before(chat))
+        errors = list(refused)
+        meta["refused"] = [e for e in refused if not isinstance(e, asked.ForOwner)]     # written for the model, not for the person asking
         if errors or calls != chosen:
             meta["model_chose"] = [{"name": name, "args": args} for name, args in chosen]      # kept in the log when the code changed it
-        for name, args in calls:
+        for at, (name, args) in enumerate(calls):
             meta["calls"].append({"name": name, "args": args})
             try:
-                results.append(tools.call(self.books, name, args))
+                result = tools.call(self.books, name, args)
+                if at in notes:
+                    result.headline.insert(0, notes[at])
+                results.append(result)
             except AskError as exc:
                 errors.append(str(exc))
+                if _ARGUMENT_SLIP.search(str(exc)):                # about the shape of the call: means nothing to the person asking
+                    meta["refused"].append(str(exc))
             except Exception:                      # a bug in a query must not take the bot down
                 log.exception("query %s failed with %s", name, args)
                 errors.append("That report could not be produced.")
         return results, errors
 
     def _word(self, question: str, results: list[Result], errors: list[str], pdf: bool, meta: dict) -> str:
-        fallback = "\n\n".join(r.as_text(ROWS_IN_CHAT, pdf) for r in results)
+        fallback = computed_text(results, pdf)
         if errors:
             fallback += "\n\n" + " ".join(_for_the_owner(errors, meta, UNSURE_PART))
         if meta["mode"] == "basic":
             meta["guard"] = "not needed (no model text)"
+            return fallback
+        if not self.worded:                        # the default: the code that computed the answer also writes it
+            meta["guard"] = "not needed (computed text)"
             return fallback
         payload = {"question": question, "pdf_attached": pdf,
                    "results": [r.for_llm(ROWS_FOR_MODEL) for r in results], "could_not_answer": _for_the_owner(errors, meta, UNSURE_PART)}
@@ -323,6 +362,11 @@ class Agent:
 
     def _plain(self, question: str, said: str, errors: list[str], meta: dict) -> str:
         """A reply with no computed result behind it: a clarification, a refusal, or an error. It may not carry figures."""
+        if _to_the_owner(errors):                  # the books cannot answer this as asked, and the reason is known
+            return " ".join(_to_the_owner(errors))
+        reasons = [e for e in dict.fromkeys(errors) if e not in (meta.get("refused") or [])]
+        if reasons and not self.worded:            # why a report could not run, in the words of the code that refused
+            return " ".join(reasons)
         if errors and not said:
             return " ".join(_for_the_owner(errors, meta, UNSURE))
         if not said:

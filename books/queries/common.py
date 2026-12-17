@@ -27,6 +27,8 @@ def as_list(value) -> list[str]:
         return []
     if isinstance(value, str):
         return [v.strip() for v in value.split(",") if v.strip()]
+    if not isinstance(value, (list, tuple, set)):             # a single number or flag where a list was expected
+        return [str(value).strip()]
     return [str(v).strip() for v in value if str(v).strip()]
 
 

@@ -235,6 +235,6 @@ def test_a_reply_the_guard_cannot_check_is_not_sent(books, monkeypatch):
     def broken(*args, **kwargs):
         raise RuntimeError("bug in the guard")
     monkeypatch.setattr(guard, "check", broken)
-    agent = Agent(books, ScriptedLLM([Choice([("aggregator_payouts", OCT)])], ["Zomato paid ₹99.", "Zomato paid ₹99."]), today=dt.date(2026, 12, 15))
+    agent = Agent(books, ScriptedLLM([Choice([("aggregator_payouts", OCT)])], ["Zomato paid ₹99.", "Zomato paid ₹99."]), today=dt.date(2026, 12, 15), worded=True)
     reply = agent.answer("c1", "How much did Zomato pay us in October?")
     assert "₹99." not in reply.text and reply.text.startswith("Zomato paid ₹23,00,066.65 into the bank in October 2026")

@@ -251,17 +251,24 @@ class Result:
             "data_warnings": self.warnings,
         }
 
-    def as_text(self, max_rows: int = 8, pdf: bool = True) -> str:
-        """A complete reply built without any model. Used when the model is unavailable or fails the guard."""
+    def as_text(self, max_rows: int = 8, pdf: bool = True, table: bool = True) -> str:
+        """A complete reply, written by the code that computed it. table=False leaves the list out (it was already shown)."""
         lines = list(self.headline) if self.headline else [self.title]
-        for table in self.tables[:1]:
-            if not table.rows:
+        for table in self.tables[:1] if table else []:
+            if not table.rows or self._already_said(table):
                 continue
             lines += ["", f"{table.title}:"]
             lines += ["• " + line for line in table.lines(max_rows)]
             if len(table.rows) > max_rows:
                 lines.append(f"…{len(table.rows)} in all" + ("; the full list is in the PDF." if pdf else "."))
         return "\n".join(lines)
+
+    def _already_said(self, table: "Table") -> bool:
+        """A one-row list whose every value is already in the sentences above it adds nothing."""
+        if len(table.rows) != 1 or not self.headline:
+            return False
+        said = " ".join(self.headline)
+        return all(re.search(rf"(?<![\w.])(?<!\d,){re.escape(str(cell))}(?!\w|[,.]\d)", said) for cell in table.shown_rows()[0] if str(cell) != "")
 
     def footer(self) -> str:
         lines = []

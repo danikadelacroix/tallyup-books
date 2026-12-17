@@ -7,7 +7,7 @@ from tests.conftest import fact, table
 
 def test_every_tie_out_check_passes(books):
     checks = run_checks(books)
-    assert len(checks) == 14
+    assert len(checks) == 15
     assert [c.name for c in checks if not c.ok] == []
 
 

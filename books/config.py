@@ -26,6 +26,7 @@ class Settings:
     public_url: str = ""
     webhook_secret: str = ""
     allowed_chats: set[str] = field(default_factory=set)
+    worded_replies: bool = False            # let the model rephrase the computed answer (checked by the number guard)
 
     def llm(self):
         from .llm import Gemini
@@ -51,6 +52,7 @@ class Settings:
             public_url=(get("PUBLIC_URL") or get("RENDER_EXTERNAL_URL")).rstrip("/"),     # Render sets the second one itself
             webhook_secret=secret,
             allowed_chats={c.strip() for c in get("ALLOWED_CHAT_IDS").split(",") if c.strip()},
+            worded_replies=get("WORDED_REPLIES").lower() in ("1", "true", "yes"),
         )
 
 

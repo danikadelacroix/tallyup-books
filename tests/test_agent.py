@@ -4,7 +4,7 @@ import datetime as dt
 import pytest
 
 from books import basic
-from books.agent import CANNOT, UNSURE, Agent, period_hints
+from books.agent import CANNOT, Agent, period_hints
 from books.llm import Choice, LLMError, ScriptedLLM
 
 TODAY = dt.date(2026, 12, 15)
@@ -12,9 +12,9 @@ ZOMATO_OCT = ("aggregator_payouts", {"aggregator": "zomato", "start_date": "2026
 GOOD = "Zomato paid ₹23,00,066.65 into the bank in October 2026. It is short by ₹1,20,126.12 against what it owed."
 
 
-def make(books, choices=None, texts=None, heard=""):
+def make(books, choices=None, texts=None, heard="", worded=True):
     llm = ScriptedLLM(choices, texts, heard)
-    return Agent(books, llm, today=TODAY), llm
+    return Agent(books, llm, today=TODAY, worded=worded), llm
 
 
 def test_a_question_becomes_a_checked_reply_with_sources(books):
@@ -107,7 +107,7 @@ def test_follow_up_sees_the_earlier_question_and_arguments(books):
     assert '"aggregator": "zomato"' in prompt and '"start_date": "2026-10-01"' in prompt
     assert prompt.endswith("New message from the user:\nand Swiggy?")
     assert "₹21,57,094.89" in reply.text
-    other_chat = Agent(books, ScriptedLLM([Choice([swiggy])], ["Swiggy paid ₹21,57,094.89 in October 2026."]), agent.memory, TODAY)
+    other_chat = Agent(books, ScriptedLLM([Choice([swiggy])], ["Swiggy paid ₹21,57,094.89 in October 2026."]), agent.memory, TODAY, worded=True)
     other_chat.answer("c2", "and Swiggy?")
     assert other_chat.llm.seen[0]["prompt"] == "and Swiggy?"         # another chat does not see this one's history
 
@@ -136,11 +136,13 @@ def test_a_figure_with_no_computation_behind_it_is_blocked(books):
 
 def test_unknown_outlet_is_explained_not_guessed(books):
     bad = ("sales_summary", {"outlets": ["Marathahalli"]})
-    said = "There is no Marathahalli outlet in the books. The outlets are Koramangala, Indiranagar, HSR Layout, Whitefield, Jayanagar, JP Nagar, Malleshwaram and Electronic City."
-    agent, llm = make(books, [Choice([bad]), Choice([], said)])
+    agent, llm = make(books, [Choice([bad])])
     reply = agent.answer("c1", "How did Marathahalli do?")
-    assert reply.text == said
-    assert "I don't know an outlet called 'Marathahalli'" in llm.seen[-1]["prompt"]      # the model saw why it failed
+    assert reply.text == ("I don't know an outlet called 'Marathahalli'. The outlets are: Koramangala, Indiranagar, HSR Layout, Whitefield, "
+                          "Jayanagar, JP Nagar, Malleshwaram, Electronic City.")
+    assert len(llm.seen) == 1 and reply.results == []                 # said straight away: the model is not asked to guess another outlet
+    agent, _ = make(books, [Choice([("sales_summary", {})])])         # and when the model drops the name it does not become the chain total
+    assert agent.answer("c1", "What were sales at Marathahalli in October?").text.startswith("I don't know an outlet called 'Marathahalli'")
 
 
 def test_month_outside_the_books_says_so(books):
@@ -186,15 +188,16 @@ def test_an_amount_typed_in_the_question_cannot_come_back_as_an_answer(books):
 
 
 def test_a_follow_up_about_another_month_is_not_answered_from_the_earlier_result(books):
-    """'And in November?' answered by running October again: the call is refused before anything is computed."""
+    """'And in November?' answered by running October again: the dates are put right from the question before anything is computed."""
     november = ("aggregator_payouts", {"aggregator": "zomato", "start_date": "2026-11-01", "end_date": "2026-11-30"})
     right = "Zomato paid ₹18,81,799.09 into the bank in November 2026."
     agent, llm = make(books, [Choice([ZOMATO_OCT]), Choice([ZOMATO_OCT]), Choice([november])], [GOOD, right])
     agent.answer("c1", "How much did Zomato pay us in October?")
     assert agent.answer("c1", "and in November?").text.startswith(right)
-    agent, _ = make(books, [Choice([ZOMATO_OCT])] * 3, [GOOD])           # the model gets it wrong twice: no figure at all
+    agent, _ = make(books, [Choice([ZOMATO_OCT])] * 3, [GOOD])           # the model repeats October: November still runs
     agent.answer("c1", "How much did Zomato pay us in October?")
-    assert agent.answer("c1", "and in November?").text == UNSURE
+    reply = agent.answer("c1", "and in November?")
+    assert reply.text.startswith("Zomato paid ₹18,81,799.09 into the bank in November 2026") and "23,00,066.65" not in reply.text
 
 
 def test_a_figure_given_to_the_wrong_outlet_is_never_sent(books):
@@ -234,7 +237,7 @@ def test_basic_mode_reads_two_months_as_the_range_between_them():
 def test_model_down_an_outlet_question_is_answered_for_that_outlet_only(books):
     agent, _ = make(books)
     reply = agent.answer("c1", "How much did Koramangala sell in November?")
-    assert "₹24,01,319" in reply.text and "₹1,45,88,351" not in reply.text and "may not have been applied" in reply.text
+    assert "₹24,01,319" in reply.text and "₹1,45,88,351" not in reply.text and "Basic mode" in reply.text
 
 
 def test_garbled_arguments_twice_still_get_the_right_report(books):
@@ -243,3 +246,149 @@ def test_garbled_arguments_twice_still_get_the_right_report(books):
     agent, _ = make(books, [garbled, garbled], ["You owe the five Green Valley vendors ₹4,18,147.60."])
     reply = agent.answer("c1", "What do we owe the Green Valley vendors?")
     assert reply.text.startswith("You owe the five Green Valley vendors ₹4,18,147.60.")
+
+
+# --- the default: the reply is the computed text, and the model never writes it
+
+OCTOBER = {"start_date": "2026-10-01", "end_date": "2026-10-31"}
+NOVEMBER = {"start_date": "2026-11-01", "end_date": "2026-11-30"}
+RIGHT_FIGURES_WRONG_WORDS = [
+    ("What were sales in October?", ("sales_summary", OCTOBER),
+     "Net sales for October 2026 were ₹1,74,98,579."),                                                      # that is the gross figure
+    ("What do we owe Amma Meat?", ("vendor_payables", {"vendor": "Amma Meat"}),
+     "You owe Amma Meat ₹2,32,970. ₹59,180 of it is overdue and ₹1,73,790 is not yet due."),                # the two are swapped
+    ("Which vendors haven't we paid?", ("vendor_payables", {}),
+     "₹42,11,215.50 is overdue to your vendors as of 30 Nov 2026."),                                        # outstanding, not overdue
+    ("Which outlet did best last month?", ("sales_summary", {"group_by": ["outlet"], **NOVEMBER}),
+     "Koramangala was your worst outlet in November 2026 with net sales of ₹24,01,319."),                   # it was the best
+    ("How much did Zomato pay us in October?", ZOMATO_OCT,
+     "Zomato paid ₹28,83,611 into the bank in October 2026, against sales of ₹23,00,066.65."),              # sales and payout swapped
+    ("Did Koramangala cross 30 lakh in November?", ("sales_summary", {"outlets": ["Koramangala"], **NOVEMBER}),
+     "Yes, Koramangala crossed that mark in November 2026 with net sales of ₹24,01,319."),                  # it did not
+]
+
+
+@pytest.mark.parametrize("question, call, wrong", RIGHT_FIGURES_WRONG_WORDS)
+def test_the_model_does_not_write_the_reply(books, question, call, wrong):
+    """A number guard can match figures, not meaning: each of these passes it. So by default the model is never asked to word a reply."""
+    agent, _ = make(books, [Choice([call])], [wrong], worded=True)
+    assert agent.answer("c1", question).text.startswith(wrong)                 # with the option on, it is sent as written
+    agent, llm = make(books, [Choice([call])], [wrong], worded=False)
+    reply = agent.answer("c1", question)
+    assert wrong not in reply.text
+    assert reply.body.startswith(reply.results[0].as_text(8, reply.wants_pdf))                  # the text the query function wrote
+    assert [seen["job"] for seen in llm.seen] == ["choose"]                    # the model picked the report and did nothing else
+    assert reply.meta["mode"] == "model" and reply.note == ""                  # not basic mode: follow-ups and odd questions still work
+
+
+def test_a_follow_up_works_when_the_reply_is_the_computed_text(books):
+    swiggy = ("aggregator_payouts", {"aggregator": "swiggy", **OCTOBER})
+    agent, llm = make(books, [Choice([ZOMATO_OCT]), Choice([swiggy])], worded=False)
+    assert agent.answer("c1", "How much did Zomato pay us in October?").text.startswith("Zomato paid ₹23,00,066.65 into the bank in October 2026")
+    assert agent.answer("c1", "and Swiggy?").text.startswith("Swiggy paid ₹21,57,094.89 into the bank in October 2026")
+    assert "Zomato paid ₹23,00,066.65" in [c for c in llm.seen if c["job"] == "choose"][1]["prompt"]       # the earlier answer is remembered
+
+
+def test_model_wording_is_off_unless_switched_on(monkeypatch):
+    from books.config import Settings
+    monkeypatch.delenv("WORDED_REPLIES", raising=False)
+    assert Settings.load().worded_replies is False and Agent.__init__.__defaults__[-1] is False
+    monkeypatch.setenv("WORDED_REPLIES", "1")
+    assert Settings.load().worded_replies is True
+
+
+def test_a_two_part_answer_does_not_print_the_same_list_twice(books):
+    calls = [("vendor_payables", {"status": "overdue"}), ("cash_after_paying", {"pay": "overdue"})]
+    agent, _ = make(books, [Choice(calls)], worded=False)
+    reply = agent.answer("c1", "Which vendors are overdue, and what happens to cash if we pay them all this week?")
+    assert reply.body.count("By vendor:") == 1 and reply.body.count("Amma Meat Suppliers Pvt Ltd: Outstanding") == 1
+    assert "31 vendors are overdue for ₹18,60,082.70" in reply.body and "to ₹1,73,04,949.25" in reply.body
+
+
+def test_a_one_line_lookup_is_not_repeated_as_a_list(books):
+    lookup = ("run_sql", {"sql": "SELECT seats, manager FROM outlets WHERE outlet = 'Koramangala'", "what": "Koramangala seats and manager"})
+    agent, _ = make(books, [Choice([lookup])], worded=False)
+    assert agent.answer("c1", "How many seats does Koramangala have and who manages it?").body == "Koramangala seats and manager: seats 90, manager Prakash Shetty."
+    amma = ("vendor_payables", {"vendor": "Amma Meat"})                         # a one-row list that adds something is kept
+    agent, _ = make(books, [Choice([amma])], worded=False)
+    assert "Days overdue 5 days" in agent.answer("c1", "What do we owe Amma Meat?").body
+
+
+def test_a_pdf_that_comes_with_a_short_answer_is_mentioned(books):
+    rent = ("bank_summary", {"category": "rent", **NOVEMBER})                    # one line in chat, nine bank entries in the PDF
+    agent, _ = make(books, [Choice([rent])], worded=False)
+    reply = agent.answer("c1", "What did we pay in rent in November?")
+    assert reply.wants_pdf and reply.body.startswith("Rent paid out in November 2026: ₹18,45,000 across 9 bank entries.")
+    assert reply.body.endswith("The full detail is in the PDF.")
+
+
+# --- the model is down: the keyword rules pick the report, and the question check still sets the dates and names
+
+@pytest.mark.parametrize("question, said", [
+    ("Sales in October 2025?", ["The books only cover 1 Sep 2026 to 30 Nov 2026, so there is nothing for October 2025."]),
+    ("Sales in January 2027?", ["so there is nothing for January 2027"]),
+    ("Sales on 31 November?", ["November has 30 days, so there is no 31 November."]),
+    ("Sales on 2026-10-01?", ["Net sales for 1 Oct 2026: ₹4,29,667"]),
+    ("Sales on 1 October 2026?", ["Net sales for 1 Oct 2026: ₹4,29,667"]),
+    ("Sales from 1 to 7 October?", ["Net sales for 1 to 7 Oct 2026: ₹37,96,230"]),
+    ("Sales on 10 October by outlet?", ["Net sales for 10 Oct 2026: ₹5,62,554"]),
+    ("Sales in the last week of October", ["Net sales for 25 to 31 Oct 2026: ₹37,52,775"]),
+    ("Sales yesterday?", ["Net sales for 29 Nov 2026: ₹5,83,449"]),
+    ("Sales at Marathahalli?", ["I don't know an outlet called 'Marathahalli'"]),
+    ("October salaries?", ["Salaries paid out in October 2026: ₹32,40,000"]),
+    ("Rent and salaries in October?", ["Rent paid out in October 2026: ₹18,45,000", "Salaries paid out in October 2026: ₹32,40,000"]),
+    ("Zomato sales in October?", ["Net sales for October 2026 (Zomato): ₹28,83,611"]),
+    ("Whitefield sales excluding Zomato in October", ["₹19,51,257"]),
+    ("Which vendors are overdue?", ["31 vendors are overdue for ₹18,60,082.70"]),
+])
+def test_model_down_an_everyday_question_is_answered_as_it_was_asked(books, question, said):
+    reply = make(books)[0].answer("c1", question)
+    assert reply.meta["mode"] == "basic" and all(s in reply.text for s in said)
+    assert "1,63,75,119" not in reply.text and "4,55,42,119" not in reply.text          # never the whole month or all the data instead
+
+
+@pytest.mark.parametrize("first, then, said, call", [
+    ("How much did Zomato pay us in October?", "And Swiggy?", "Swiggy paid ₹21,57,094.89 into the bank in October 2026",
+     ("aggregator_payouts", {"aggregator": "swiggy", "start_date": "2026-10-01", "end_date": "2026-10-31"})),
+    ("How much did Zomato pay us in October?", "Break that down by outlet", "By outlet, Whitefield has the biggest gap between October 2026 sales and payouts",
+     ("aggregator_payouts", {"aggregator": "zomato", "start_date": "2026-10-01", "end_date": "2026-10-31", "by_outlet": True})),
+    ("How much did Swiggy pay us in October?", "And November?", "Swiggy paid ₹21,17,388.93 into the bank in November 2026",
+     ("aggregator_payouts", {"aggregator": "swiggy", "start_date": "2026-11-01", "end_date": "2026-11-30"})),
+    ("Whitefield sales in October", "And Indiranagar?", "Net sales for October 2026 (Indiranagar): ₹27,33,391",
+     ("sales_summary", {"start_date": "2026-10-01", "end_date": "2026-10-31", "outlets": ["Indiranagar"]})),
+    ("Whitefield sales in October", "and by channel?", "Net sales for October 2026 (Whitefield): ₹23,29,601",
+     ("sales_summary", {"start_date": "2026-10-01", "end_date": "2026-10-31", "outlets": ["Whitefield"], "group_by": ["channel"]})),
+    ("Which vendors are overdue?", "And if we pay them all?", "Paying all overdue vendor bills takes ₹18,60,082.70", ("cash_after_paying", {"pay": "overdue"})),
+    ("Whitefield sales in October", "and which vendors are overdue?", "31 vendors are overdue for ₹18,60,082.70", ("vendor_payables", {"status": "overdue"})),
+])
+def test_model_down_a_follow_up_builds_on_the_answer_before(books, first, then, said, call):
+    agent, _ = make(books)
+    agent.answer("c1", first)
+    reply = agent.answer("c1", then)
+    assert said in reply.text and [(c["name"], c["args"]) for c in reply.meta["calls"]] == [call]
+
+
+def test_model_down_a_follow_up_the_report_cannot_split_that_way_is_not_answered_with_something_else(books):
+    agent, _ = make(books)
+    agent.answer("c1", "Which vendors are overdue?")
+    assert agent.answer("c1", "Break that down by cashier").results == []
+
+
+def test_basic_mode_tells_a_sales_question_about_zomato_from_a_payout_question():
+    assert basic.guess("Zomato sales in October?", HINTS, OUTLETS)[0][0] == "sales_summary"
+    assert basic.guess("How much did Zomato pay us in October?", HINTS, OUTLETS)[0][0] == "aggregator_payouts"
+    assert basic.guess("Is Swiggy short on any payout?", HINTS, OUTLETS)[0][0] == "aggregator_payouts"
+    assert basic.guess("October salaries?", HINTS, OUTLETS) == [("bank_summary", {"start_date": "2026-10-01", "end_date": "2026-10-31", "category": "salary"})]
+
+
+def test_why_a_report_could_not_run_is_said_in_the_codes_words_not_the_models(books):
+    past = ("sales_summary", {"start_date": "2025-10-01", "end_date": "2025-10-31"})
+    invented = "I only have 2026. Would you like October 2026 instead? It was a strong month."
+    agent, _ = make(books, [Choice([past]), Choice([], invented)], worded=False)
+    assert agent.answer("c1", "Sales in October 2025?").text == "The books only cover 1 Sep 2026 to 30 Nov 2026, so there is nothing for October 2025."
+
+
+def test_a_malformed_call_from_the_model_never_reaches_the_person_as_jargon(books):
+    bad = ("sales_summary", {"group_by": 5, "outlets": 13})
+    reply = make(books, [Choice([bad]), Choice([bad])])[0].answer("c1", "Whitefield sales in October")
+    assert reply.text.startswith("Net sales for October 2026 (Whitefield): ₹23,29,601") and "group_by" not in reply.text

@@ -32,7 +32,7 @@ def main(argv: list[str]) -> None:
     settings = Settings.load()
     if not offline and not settings.gemini_api_key:
         sys.exit("GEMINI_API_KEY is not set in .env. Add it, or pass --offline for keyword-only mode.")
-    agent = Agent(load_books(), ScriptedLLM() if offline else settings.llm())
+    agent = Agent(load_books(), ScriptedLLM() if offline else settings.llm(), worded=settings.worded_replies)
     asked = 0
 
     if as_whatsapp:

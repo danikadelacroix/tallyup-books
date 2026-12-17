@@ -243,5 +243,5 @@ if __name__ == "__main__":
                                         ("TWILIO_AUTH_TOKEN", config.twilio_auth_token), ("TWILIO_WHATSAPP_NUMBER", config.twilio_whatsapp_number)) if not value]
     if missing:
         sys.exit(f"Missing in .env: {', '.join(missing)}")
-    WhatsApp(Agent(load_books(), config.llm()), Twilio(config.twilio_account_sid, config.twilio_auth_token, config.twilio_whatsapp_number),
+    WhatsApp(Agent(load_books(), config.llm(), worded=config.worded_replies), Twilio(config.twilio_account_sid, config.twilio_auth_token, config.twilio_whatsapp_number),
              config.allowed_chats, config.public_url).poll()

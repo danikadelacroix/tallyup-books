@@ -87,8 +87,17 @@ def _squash(text) -> str:
     return re.sub(r"[^a-z0-9]", "", str(text).lower())
 
 
-def _money(series: pd.Series) -> pd.Series:
-    return pd.to_numeric(series, errors="coerce").fillna(0.0).astype(float).round(2)
+_unread: list[str] = []            # amounts that were typed but are not numbers, collected while a workbook loads
+
+
+def _money(series: pd.Series, text_is_expected: bool = False) -> pd.Series:
+    """A money column as numbers. A blank is zero. Text where a number should be is also counted as zero, but never
+    silently: it is recorded, shown as a data note, and fails the tie-out checks (see checks._amounts_are_numbers)."""
+    numbers = pd.to_numeric(series, errors="coerce")
+    if not text_is_expected:
+        typed = series[numbers.isna() & series.notna() & (series.astype(str).str.strip() != "")]
+        _unread.extend(f"{series.name} = {value!r}" for value in typed)
+    return numbers.fillna(0.0).astype(float).round(2)
 
 
 def parse_day_first(value) -> pd.Timestamp:
@@ -158,6 +167,7 @@ def normalise_vendor_name(name) -> str:
 def load_books(path: str | Path = DATA_FILE) -> Books:
     wb = openpyxl.load_workbook(Path(path), data_only=True)
     notes: list[Note] = []
+    _unread.clear()
 
     company = str(wb["Readme"]["A1"].value or "").split(" - ")[0].strip() or "the company"
     outlets, index = _load_outlets(wb)
@@ -170,6 +180,9 @@ def load_books(path: str | Path = DATA_FILE) -> Books:
     variance = _load_variance(wb, index, notes)
     bank = _load_bank(wb, index, bills, vendors, notes)
 
+    if _unread:
+        notes.append(Note("Amounts", "amount that is text, not a number: " + "; ".join(_unread[:3]), len(_unread),
+                          "Counted as zero, so totals that include it are too low. Correct the cell in the sheet."))
     as_of_cell = wb["Vendor payables"]["B1"].value
     as_of = pd.Timestamp(as_of_cell).normalize() if as_of_cell else sales["date"].max()
     post_dated = int((catering["invoice_date"] > as_of).sum())
@@ -332,7 +345,7 @@ def _load_payouts(wb, index: OutletIndex, notes: list[Note]) -> pd.DataFrame:
         df[col] = _money(df[col])
     df["expected"] = (df["net_order_value"] - df["commission"] - df["gst_on_commission"]
                       - df["penalties"] - df["ads"] - df["tds"]).round(2)   # = sheet formula G-H-I-J-K-L
-    df["received"] = _money(df["received_raw"])
+    df["received"] = _money(df["received_raw"], text_is_expected=True)      # 'Not received' is handled below
     df["status"] = df["status"].astype(str).str.strip()
     df["pending"] = df["status"].str.lower().str.startswith("pending")
     # Short by: what should have come and did not. Nothing is "short" until the payout is due.

@@ -79,3 +79,22 @@ def test_pdf_leaves_out_a_question_it_cannot_print(books, monkeypatch):
     lines.clear()
     report.build_pdf([result], books.company, books.as_of, "Which vendors haven’t we paid, and how much?")
     assert "Question: Which vendors haven’t we paid, and how much?" in lines
+
+
+@pytest.mark.parametrize("args, cleaned", [
+    ({"outlets": 13}, {"outlets": ["13"]}),
+    ({"outlets": ["Whitefield", 4]}, {"outlets": ["Whitefield", "4"]}),
+    ({"start_date": ["2026-10-01"]}, {"start_date": "2026-10-01"}),
+    ({"group_by": "outlet"}, {"group_by": "outlet"}),
+])
+def test_an_argument_is_put_in_the_form_the_report_takes(args, cleaned):
+    assert tools.clean_args("sales_summary", args) == cleaned
+
+
+@pytest.mark.parametrize("name, args", [
+    ("sales_summary", {"outlets": {"name": "Whitefield"}}), ("sales_summary", {"outlets": [["Whitefield"]]}), ("sales_summary", {"channels": True}),
+    ("sales_summary", {"start_date": ["2026-10-01", "2026-10-07"]}), ("aggregator_payouts", {"by_outlet": "perhaps"}), ("vendor_payables", {"due_within_days": "soon"}),
+])
+def test_an_argument_the_report_cannot_read_is_refused_not_passed_on(books, name, args):
+    with pytest.raises(AskError, match="cannot be narrowed by"):
+        tools.call(books, name, args)

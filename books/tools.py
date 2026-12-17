@@ -178,8 +178,44 @@ def clean_args(name: str, args: dict | None) -> dict:
             if home is None:
                 raise AskError(f"The {name} report cannot be narrowed by '{key}'. It takes: {', '.join(declared) or 'no options'}.")
             key, value = home
-        cleaned[key] = value
+        cleaned[key] = _fit(name, key, value, declared[key])
     return cleaned
+
+
+def _fit(name: str, key: str, value, spec: dict):
+    """The value in the form the report declares, or a refusal. A report is never handed something it cannot read."""
+    wrong = AskError(f"The {name} report cannot be narrowed by {key}={value!r}: that is not a value it takes.")
+    plain = lambda v: isinstance(v, (str, int, float)) and not isinstance(v, bool)
+    kind = spec.get("type")
+    if kind == "array":
+        if isinstance(value, str):
+            return value
+        if plain(value):
+            return [str(value)]
+        if isinstance(value, (list, tuple)) and all(plain(v) for v in value):
+            return [str(v) for v in value]
+        raise wrong
+    if kind == "string":
+        if isinstance(value, (list, tuple)) and len(value) == 1:
+            value = value[0]
+        if isinstance(value, (list, tuple, dict, bool)):
+            raise wrong
+        return str(value) if isinstance(value, (int, float)) else value
+    if kind == "boolean":
+        word = str(value).strip().lower()
+        if word in ("true", "yes", "1"):
+            return True
+        if word in ("false", "no", "0"):
+            return False
+        raise wrong
+    if kind == "integer":
+        try:
+            if isinstance(value, bool) or float(value) != int(float(value)):
+                raise wrong
+            return int(float(value))
+        except (TypeError, ValueError):
+            raise wrong from None
+    return value
 
 
 def call(books: Books, name: str, args: dict | None = None) -> Result:

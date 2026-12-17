@@ -42,8 +42,15 @@ def run_checks(books: Books) -> list[Check]:
         _bank_balance_runs(books),
         _upi_and_card_settlements(books),
         _invoice_dates_parsed_right(books),
+        _amounts_are_numbers(books),
     ]
     return checks
+
+
+def _amounts_are_numbers(books: Books) -> Check:
+    """Text in a money column would be counted as zero and make a total too low without anyone noticing."""
+    bad = [n for n in books.notes if n.tab == "Amounts"]
+    return Check("Every amount in the sheet is a number", not bad, bad[0].text() if bad else "no amount had to be guessed or zeroed")
 
 
 def failed(checks: list[Check]) -> list[Check]:

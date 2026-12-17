@@ -121,8 +121,11 @@ class Desk:
             try:
                 out.pdf = build_pdf(answer.results, self.books.company, self.books.as_of, text[:300])
                 out.pdf_name = file_name(answer.results)
-            except Exception:                   # the text answer still goes out
+            except Exception:                   # the text answer still goes out, and must not point at a file that is not coming
                 log.exception("the PDF could not be built")
+                answer.wants_pdf = False
+                answer.body, answer.text = _no_pdf(answer.body), _no_pdf(answer.text) + "\n\n" + PDF_FAILED
+                out.text = answer.text
         return out
 
     def _last_as_pdf(self, chat: str) -> Out:
@@ -152,6 +155,16 @@ def chunks(text: str, size: int) -> list[str]:
         else:
             current = f"{current}\n{line}" if current else line
     return pieces + ([current] if current else [])
+
+
+PDF_FAILED = "I could not make the PDF this time. Send PDF to try again."
+
+
+def _no_pdf(text: str) -> str:
+    """The reply without the lines that point at a PDF."""
+    for said, instead in (("; the full list is in the PDF.", "."), ("\n\nThe full detail is in the PDF.", ""), (" in the PDF)", ")")):
+        text = text.replace(said, instead)
+    return text
 
 
 def record(chat: str, meta: dict) -> None:

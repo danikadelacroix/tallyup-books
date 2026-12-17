@@ -46,7 +46,7 @@ def log_file(tmp_path, monkeypatch):
 
 
 def channel(books, choices=None, texts=None, heard="", allowed=(), twilio=None, public_url="https://books.example", files=None):
-    agent = Agent(books, ScriptedLLM(choices, texts, heard), today=dt.date(2026, 12, 15))
+    agent = Agent(books, ScriptedLLM(choices, texts, heard), today=dt.date(2026, 12, 15), worded=True)
     return WhatsApp(agent, twilio or FakeTwilio(), set(allowed), public_url, files)
 
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import sys
+import threading
 import time
 
 import httpx
@@ -64,6 +65,8 @@ class TelegramChannel:
     def __init__(self, desk: Desk, telegram: Telegram, allowed: set[str] | None = None, secret: str = ""):
         self.desk, self.telegram, self.allowed, self.secret = desk, telegram, allowed or set(), secret
         self._seen: list[int] = []
+        self._locks: dict = {}                    # one per chat: its messages are answered in the order they came
+        self._guard = threading.Lock()
 
     def handle(self, update: dict) -> None:
         update_id = update.get("update_id")
@@ -75,13 +78,18 @@ class TelegramChannel:
         if chat_id is None:
             return
         try:
-            self._respond(chat_id, message)
+            with self._one_at_a_time(chat_id):      # a follow-up sent quickly must wait for the answer it builds on
+                self._respond(chat_id, message)
         except Exception:
             log.exception("failed to handle a message")
             try:
                 self.telegram.send_text(chat_id, "Sorry, something went wrong on my side. Please try that again.")
             except RuntimeError:
                 pass
+
+    def _one_at_a_time(self, chat_id) -> threading.Lock:
+        with self._guard:
+            return self._locks.setdefault(chat_id, threading.Lock())
 
     def _respond(self, chat_id, message: dict) -> None:
         if self.allowed and str(chat_id) not in self.allowed:
@@ -152,7 +160,7 @@ if __name__ == "__main__":
     config = Settings.load()
     if not (config.telegram_token and config.gemini_api_key):
         sys.exit("Missing in .env: TELEGRAM_BOT_TOKEN and GEMINI_API_KEY are both needed.")
-    channel = TelegramChannel(Desk(Agent(load_books(), config.llm()), slash=True), Telegram(config.telegram_token), config.allowed_chats)
+    channel = TelegramChannel(Desk(Agent(load_books(), config.llm(), worded=config.worded_replies), slash=True), Telegram(config.telegram_token), config.allowed_chats)
     if channel.hosted_at() and "--take-over" not in sys.argv:
         # Telegram delivers to one place only. Polling here would cut the hosted app off until it restarts.
         sys.exit("This bot is connected to the hosted app. Run with --take-over to answer from this laptop instead.")

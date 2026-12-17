@@ -3,7 +3,7 @@
 Run it:  python -m books.bot        (or: uvicorn books.bot:app --host 0.0.0.0 --port $PORT when hosted)
 
   POST /telegram/webhook     Telegram delivers every message to the bot here
-  GET  /health
+  GET  /health               200 when the books tie out and a channel is running, 503 with the reason when not
   POST /whatsapp/webhook     only with the optional WhatsApp channel: Twilio delivers messages here
   GET  /files/<key>/<name>   only with WhatsApp: a PDF linked from a reply
 """
@@ -22,6 +22,7 @@ from fastapi import BackgroundTasks, FastAPI, Header, Request, Response
 
 from .agent import Agent
 from .chat import Desk
+from .checks import failed, run_checks
 from .clean import load_books
 from .config import Settings
 from .telegram import Telegram, TelegramChannel
@@ -30,6 +31,7 @@ from .whatsapp import Twilio, WhatsApp
 log = logging.getLogger("books.bot")
 whatsapp: WhatsApp | None = None
 telegram: TelegramChannel | None = None
+not_ready: list[str] = []          # why the app is not answering, for /health
 
 
 def set_up_logging() -> None:
@@ -43,10 +45,19 @@ async def lifespan(_: FastAPI):
     global whatsapp, telegram
     set_up_logging()
     settings = Settings.load()
-    if not settings.gemini_api_key:
+    not_ready.clear()
+    books = load_books()
+    broken = failed(run_checks(books))         # the same tie-outs the doctor runs: totals against the sheet, payouts against the bank
+    for check in broken:
+        log.error("tie-out check failed: %s (%s)", check.name, check.detail)
+    if broken:
+        not_ready.append(f"{len(broken)} tie-out check(s) on the books failed: " + "; ".join(c.name for c in broken))
+        log.error("The books do not tie out, so no channel is started: a wrong figure is worse than no answer")
+    elif not settings.gemini_api_key:
+        not_ready.append("GEMINI_API_KEY is missing")
         log.warning("GEMINI_API_KEY is missing; nothing is started")
     else:
-        agent = Agent(load_books(), settings.llm())
+        agent = Agent(books, settings.llm(), worded=settings.worded_replies)
         if settings.twilio_account_sid and settings.twilio_auth_token:
             twilio = Twilio(settings.twilio_account_sid, settings.twilio_auth_token, settings.twilio_whatsapp_number)
             # With a webhook the public address is known from each call; when polling it must be set for PDFs to work.
@@ -63,6 +74,7 @@ async def lifespan(_: FastAPI):
                 except RuntimeError as exc:
                     log.warning("%s", exc)
         if not (whatsapp or telegram):
+            not_ready.append("no chat channel is set up: TELEGRAM_BOT_TOKEN is missing")
             log.warning("No channel is set up: fill TELEGRAM_BOT_TOKEN in .env")
         if settings.public_url.startswith("https://"):
             threading.Thread(target=_keep_awake, args=(settings.public_url,), daemon=True).start()
@@ -85,8 +97,14 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 
 @app.api_route("/", methods=["GET", "HEAD"])
 @app.api_route("/health", methods=["GET", "HEAD"])
-def health() -> dict:
-    return {"ok": True, "whatsapp": whatsapp is not None, "telegram": telegram is not None}
+def health(response: Response) -> dict:
+    """Ready means: the books passed their tie-out checks at startup and a chat channel is running."""
+    ok = bool(whatsapp or telegram)
+    status = {"ok": ok, "whatsapp": whatsapp is not None, "telegram": telegram is not None}
+    if not ok:
+        response.status_code = 503
+        status["why"] = list(not_ready) or ["no chat channel is running"]
+    return status
 
 
 @app.post("/whatsapp/webhook")

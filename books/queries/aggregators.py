@@ -127,6 +127,7 @@ def aggregator_payouts(books: Books, aggregator: str = "both", start_date: str |
         if len(coming):
             return _expected_only(books, who, coming, span(asked_from, asked_until), scope)
         raise
+    when = f"on {label}" if start == end else f"in {label}"
     after_close = (f"After the books close on {day(books.end)}, {_payouts(len(coming))} worth {inr(coming['expected'].sum())} "
                    f"{'is' if len(coming) == 1 else 'are'} due on {_days_text(sorted(coming['payout_date'].unique()))}; not received yet.") if len(coming) else ""
 
@@ -136,7 +137,7 @@ def aggregator_payouts(books: Books, aggregator: str = "both", start_date: str |
                             "basis": basis, "by_outlet": by_outlet, "outlets": chosen_outlets})
     result.reading = list(notes)
     if s.empty:
-        result.headline = [f"No {who} settlements were {'paid' if basis == 'paid_in_period' else 'for orders'} in {label}{scope}."]
+        result.headline = [f"No {who} settlements were {'paid' if basis == 'paid_in_period' else 'for orders'} {when}{scope}."]
         result.sources.append(source("Aggregator payouts", f"{who}, {label}{scope}", 0))
         if after_close:
             result.headline.append(after_close)
@@ -164,7 +165,7 @@ def aggregator_payouts(books: Books, aggregator: str = "both", start_date: str |
     beyond = covered.loc[covered["date"] > end, "net"].sum()                    # sold after the period (order-weeks reading only)
     later = round(sales_net - covered.loc[(covered["date"] >= start) & (covered["date"] <= end), "net"].sum(), 2)   # sold in the period, not settled by these payouts
 
-    paid_word = f"paid in {label}" if basis == "paid_in_period" else f"for order weeks touching {label}"
+    paid_word = f"paid {when}" if basis == "paid_in_period" else f"for order weeks touching {label}"
     result.facts += [
         Fact("Period asked", label, "text"),
         Fact(f"{who} amount received in the bank ({paid_word})", round(received, 2), key=True),
@@ -190,7 +191,7 @@ def aggregator_payouts(books: Books, aggregator: str = "both", start_date: str |
     lines = []
     if basis == "paid_in_period":
         days_text = _days_text(credit_days)
-        lines.append(f"{who} paid {inr(received)} into the bank in {label}{scope}: {credits} credits" + (f" on {days_text}." if days_text else "."))
+        lines.append(f"{who} paid {inr(received)} into the bank {when}{scope}: {credits} credits" + (f" on {days_text}." if days_text and start != end else "."))
     else:
         lines.append(f"For order weeks touching {label}{scope} ({order_span}), {who} {has} paid {inr(received)} against {inr(expected)} expected.")
 
@@ -239,14 +240,18 @@ def aggregator_payouts(books: Books, aggregator: str = "both", start_date: str |
             ["text", "inr", "inr", "inr", "pct", "inr"],
             [[name, round(r["sales"], 2), round(r["received"], 2), r["gap"], r["gap_pct"], round(r["short_by"], 2)] for name, r in by.iterrows()]))
         top = by.iloc[0]
-        lines.append(f"By outlet, {by.index[0]} has the biggest gap: sales {inr(top['sales'])}, received {inr(top['received'])}, gap {inr(top['gap'])}"
-                     + (f", of which {inr(top['short_by'])} is not explained by {who}'s charges." if top["short_by"] > 0.005 else ", all of it explained by charges and timing."))
+        # Two different things, kept apart: the gap compares this period's sales with what was paid in it (mostly for earlier
+        # orders), while the shortfall is what is missing from the payouts themselves, against what they should have been.
+        lines.append(f"By outlet, {by.index[0]} has the biggest gap between {label} sales and payouts received: "
+                     f"sales {inr(top['sales'])}, received {inr(top['received'])}, gap {inr(top['gap'])}."
+                     + (f" Separately, its payouts are {inr(top['short_by'])} short of what {who} should have paid for the order weeks settled here."
+                        if top["short_by"] > 0.005 else f" Its payouts are not short of what {who} should have paid: the gap is charges and timing."))
         result.facts += [Fact("Outlet with the biggest gap", by.index[0], "text"), Fact("Its gap", float(top["gap"])),
                          Fact("Its unexplained shortfall", round(float(top["short_by"]), 2))]
         if len(by) > 1:
             second = by.iloc[1]
             lines.append(f"Next is {by.index[1]} with a gap of {inr(second['gap'])}"
-                         + (f" ({inr(second['short_by'])} unexplained)." if second["short_by"] > 0.005 else "."))
+                         + (f" (its payouts are {inr(second['short_by'])} short of what was due)." if second["short_by"] > 0.005 else "."))
         # Would the other reading change the answer?
         other_basis = "order_weeks" if basis == "paid_in_period" else "paid_in_period"
         other = _by_outlet(books, aggregators, chosen_outlets, start, end, _settlements(books, aggregators, chosen_outlets, start, end, other_basis))
@@ -266,7 +271,7 @@ def aggregator_payouts(books: Books, aggregator: str = "both", start_date: str |
 
     # --- how it was read, bridge, sources
     if basis == "paid_in_period":
-        result.reading.append(f"'Paid in {label}' means money that reached the bank in those dates. Ask for 'order weeks' to see settlements for orders placed in {label} instead.")
+        result.reading.append(f"'Paid {when}' means money that reached the bank {'on that day' if start == end else 'in those dates'}. Ask for 'order weeks' to see settlements for orders placed {when} instead.")
     else:
         result.reading.append(f"Counted settlements whose order week touches {label}, whenever the money arrived.")
     bridge = sales_net + earlier - later

@@ -13,7 +13,7 @@ GOOD = "Zomato paid ₹23,00,066.65 into the bank in October 2026."
 
 
 def desk(books, choices=None, texts=None, heard="", files=True):
-    return Desk(Agent(books, ScriptedLLM(choices, texts, heard), today=dt.date(2026, 12, 15)), files)
+    return Desk(Agent(books, ScriptedLLM(choices, texts, heard), today=dt.date(2026, 12, 15), worded=True), files)
 
 
 @pytest.fixture(autouse=True)
@@ -112,3 +112,13 @@ def test_pdf_after_a_question_the_books_cannot_answer_does_not_send_an_older_ans
     d.reply("c1", "What was our profit in October?")
     out = d.reply("c1", "pdf")
     assert out.pdf is None and out.text.startswith("There is no answer to put in a PDF yet")
+
+
+def test_a_pdf_that_cannot_be_built_is_not_promised_in_the_reply(books, monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError("no font")
+    monkeypatch.setattr(chat, "build_pdf", broken)
+    out = desk(books, [Choice([("vendor_payables", {"status": "overdue"})])]).reply("c1", "Which vendors are overdue?")
+    assert out.pdf is None and "₹18,60,082.70" in out.text
+    assert "in the PDF" not in out.text and out.text.endswith(chat.PDF_FAILED) and out.within(1600) == out.text[:len(out.within(1600))]
+    assert "in the PDF" not in out.within(1600)
