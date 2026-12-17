@@ -36,13 +36,18 @@ def _period(text: str, hints: dict) -> dict:
 
 
 def _outlets(text: str, names) -> list[str]:
-    """Outlets named in the question: the full name, or its first word when that is enough ('HSR', 'Electronic')."""
+    """Outlets named in the question: the full name, or its first word when that is enough ('HSR', 'Electronic').
+
+    Spaces inside a name do not matter: 'White field', 'Indira nagar' and 'JPNagar' all count.
+    """
+    said = text.split()
+    joined = {"".join(said[i:i + n]) for n in (1, 2, 3) for i in range(len(said) - n + 1)}
     found = []
     for name in names:
         words = name.lower().split()
-        forms = {" ".join(words), "".join(words)} | ({words[0]} if len(words) > 1 and len(words[0]) >= 3 else set())
+        forms = {" ".join(words)} | ({words[0]} if len(words) > 1 and len(words[0]) >= 3 else set())
         forms |= {"ecity", "e city"} if name == "Electronic City" else set()
-        if any(f" {form} " in text for form in forms):
+        if any(f" {form} " in text for form in forms) or "".join(words) in joined:
             found.append(name)
     return found
 

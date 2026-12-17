@@ -36,6 +36,11 @@ def test_a_dropped_outlet_never_gives_the_figure_for_the_whole_chain(books):
 @pytest.mark.parametrize("question, call, filled", [
     ("Whitefield sales in October", ("sales_summary", {}), {"outlets": ["Whitefield"], **OCT}),
     ("Whitefeild sales in October", ("sales_summary", OCT), {"outlets": ["Whitefield"], **OCT}),
+    ("White field sales in October", ("sales_summary", {}), {"outlets": ["Whitefield"], **OCT}),    # a name split by a voice note
+    ("Sales at White Field in October", ("sales_summary", OCT), {"outlets": ["Whitefield"], **OCT}),
+    ("Indira nagar sales in October", ("sales_summary", OCT), {"outlets": ["Indiranagar"], **OCT}),
+    ("Kora mangala sales in October", ("sales_summary", OCT), {"outlets": ["Koramangala"], **OCT}),
+    ("J P Nagar sales in October", ("sales_summary", OCT), {"outlets": ["JP Nagar"], **OCT}),
     ("Zomato sales for HSR last month", ("sales_summary", {}), {"outlets": ["HSR Layout"], "channels": ["Zomato"], **NOV}),
     ("How much did Zomato pay us in October?", ("aggregator_payouts", {"aggregator": "both", **OCT}), {"aggregator": "zomato", **OCT}),
     ("How much did Zomato pay us in October?", ("bank_summary", OCT), {"category": "zomato_payout", **OCT}),
@@ -297,3 +302,20 @@ def test_a_new_question_later_in_a_chat_is_checked_as_strictly_as_the_first(sett
 def test_two_outlets_are_shown_one_by_one(settle):
     assert settle("Whitefield and Indiranagar sales in October", ("sales_summary", {}))[0] == [
         ("sales_summary", {"outlets": ["Indiranagar", "Whitefield"], "group_by": ["outlet"], **OCT})]
+
+
+@pytest.mark.parametrize("question, figure", [
+    ("White field sales from 1 to 7 October, excluding Zomato.", "₹4,27,019"),
+    ("Indira nagar sales in October", "₹27,33,391"),
+])
+def test_an_outlet_name_split_in_two_is_still_that_outlet_without_the_model(books, question, figure):
+    reply = Agent(books, ScriptedLLM(), today=TODAY).answer("split", question)
+    assert figure in reply.text
+
+
+def test_ordinary_words_are_not_taken_for_an_outlet(books):
+    from books.basic import _outlets
+    names = books.outlet_names
+    for question in ("what were sales in october", "which outlet did best last month", "white and green field sales", "e city sales"):
+        found = _outlets(f" {question} ", names)
+        assert found == (["Electronic City"] if question.startswith("e city") else []), question
